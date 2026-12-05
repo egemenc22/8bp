@@ -3,7 +3,7 @@ package com.example.poolaimassist
 import kotlin.math.*
 
 internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float, val centerX: Float = x, val centerY: Float = y)
-internal data class AimPaths(val target: AimLine?, val cue: AimLine?)
+internal data class AimPaths(val target: AimLine?, val cue: AimLine?, val ghostX:Float=Float.NaN,val ghostY:Float=Float.NaN,val whiteX:Float=Float.NaN,val whiteY:Float=Float.NaN)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
@@ -172,7 +172,7 @@ internal object LineDetector {
         if(atRail && objectBall==null){
             // Reflect the incoming direction, not a tangent to a fictitious ball.
             return AimPaths(null,AimLine((gx-inX*3*s).toFloat(),(gy-inY*3*s).toFloat(),
-                inX.toFloat(),inY.toFloat()))
+                inX.toFloat(),inY.toFloat()),gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
         }
 
         // If the ball scan missed an object, locate the circular boundary
@@ -314,7 +314,7 @@ internal object LineDetector {
             val speed=hypot(ux,uy)
             if(speed>.15)cue=AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat())
         }
-        return AimPaths(target,cue)
+        return AimPaths(target,cue,gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
     }
 }
 
