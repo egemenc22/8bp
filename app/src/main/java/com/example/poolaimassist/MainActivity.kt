@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(intent)
             }
-            statusText.text = "Running. Open your pool game now — a control bar will float over it."
+            statusText.text = "Running. Open the game. The short visible guideline is extended automatically."
         } else {
             statusText.text = "Screen-capture permission was not granted."
         }
@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "1) Grant \"draw over other apps\"\n2) Tap Start and allow screen capture\n3) Switch to your pool game\n4) Use the floating bar to (re)calibrate the 6 pockets"
+            text = "1) Grant \"draw over other apps\"\n2) Tap Start and share the entire screen\n3) Switch to your pool game in landscape\n4) Tap Stop when finished. No calibration required."
         }
         root.addView(statusText)
 
@@ -63,13 +63,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(overlayPermBtn)
 
         val startBtn = Button(this).apply {
-            text = "Start Aim Assist"
+            text = "Start Line Extender"
             setOnClickListener { startFlow() }
         }
         root.addView(startBtn)
 
         val stopBtn = Button(this).apply {
-            text = "Stop Aim Assist"
+            text = "Stop Line Extender"
             setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
         }
         root.addView(stopBtn)
