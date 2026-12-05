@@ -73,10 +73,11 @@ class OverlayService : Service() {
             val h = sampled.height
             val pixels = IntArray(w * h)
             sampled.getPixels(pixels, 0, w, 0, 0, w, h)
-            val line = LineDetector.find(pixels, w, h)
+            val paths = LineDetector.find(pixels, w, h)
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
-            guide?.update(line?.let { AimLine(it.x*sx, it.y*sy, it.dx*sx, it.dy*sy) }, bitmap.width, bitmap.height)
+            fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy)
+            guide?.update(paths?.let { AimPaths(scaled(it.target), it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height)
         } catch (e: Exception) {
             guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
@@ -145,7 +146,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val line: AimLine?, val w: Int, val h: Int)
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int)
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -153,26 +154,39 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(line: AimLine?, w: Int, h: Int) {
-        frame = Frame(line, w, h)
+    fun update(paths: AimPaths?, w: Int, h: Int) {
+        frame = Frame(paths, w, h)
         postInvalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val f = frame
-        val line = f.line ?: return
+        val paths = f.paths ?: return
         if (f.w == 0 || f.h == 0) return
         getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
-        val segments = BankGeometry.trace(line, f.w, f.h)
+        val target = BankGeometry.trace(paths.target, f.w, f.h)
         canvas.save()
         canvas.clipRect(f.w*.17f-origin[0], f.h*.17f-origin[1],
             f.w*.83f-origin[0], f.h*.98f-origin[1])
-        for (segment in segments) {
+        paint.color = Color.rgb(255, 230, 30)
+        paint.pathEffect = null
+        for (segment in target.segments) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
+        }
+        paths.cue?.let { cue ->
+            val route = BankGeometry.trace(cue, f.w, f.h)
+            paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.WHITE
+            paint.strokeWidth = max(1.8f, 2.2f*s)
+            paint.pathEffect = DashPathEffect(floatArrayOf(10f*s, 7f*s), 0f)
+            for (segment in route.segments) {
+                canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
+                    segment.x2-origin[0], segment.y2-origin[1], paint)
+            }
+            paint.pathEffect = null
         }
         canvas.restore()
     }
