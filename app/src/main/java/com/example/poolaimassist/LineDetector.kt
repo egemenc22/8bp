@@ -7,11 +7,11 @@ internal data class AimPaths(val target: AimLine?, val cue: AimLine?)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
-    fun find(p: IntArray, w: Int, h: Int): AimPaths? {
+    fun find(p: IntArray, w: Int, h: Int, table: TableGeometry): AimPaths? {
         if (w < 400 || w < h || p.size != w*h) return null
         val s=w/1536.0
-        val l=(w*.195).toInt(); val r=(w*.805).toInt()
-        val t=(h*.24).toInt(); val b=(h*.91).toInt()
+        val l=(table.left-table.radius).toInt().coerceIn(0,w-1); val r=(table.right+table.radius).toInt().coerceIn(l+1,w)
+        val t=(table.top-table.radius).toInt().coerceIn(0,h-1); val b=(table.bottom+table.radius).toInt().coerceIn(t+1,h)
         val hist=IntArray(4096)
         for(y in t until b step 9) for(x in l until r step 9) {
             val c=p[y*w+x]
@@ -31,7 +31,7 @@ internal object LineDetector {
             light[i]=ll.toByte()
             val same=abs((rr-gg)-(fr-fg))<=38 && abs((gg-bb)-(fg-fb))<=38 && abs(ll-fl)<=62
             if(same) {cloth[i]=1; matches++}
-            if(ll>125 && maxOf(rr,gg,bb)-minOf(rr,gg,bb)<55 && (!same || ll>fl+30)) {mask[i]=1;count++}
+            if(ll>125 && maxOf(rr,gg,bb)-minOf(rr,gg,bb)<42 && (!same || ll>fl+30)) {mask[i]=1;count++}
         }
         if(matches < (r-l)*(b-t)*.55 || count<20 || count>(r-l)*(b-t)*.15) return null
         fun index(x:Double,y:Double):Int {
@@ -143,10 +143,10 @@ internal object LineDetector {
                 incomingScore=score;incomingAngle=atan2(uy,ux);incomingHits=hits
             }
         }
-        if(incomingHits<2)return null
+        if(incomingHits<2 || incomingScore<1.8)return null
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
-        val railLeft=w*.196+14*s;val railRight=w*.804-14*s
-        val railTop=h*.237+14*s;val railBottom=h*.912-14*s
+        val railLeft=table.left.toDouble();val railRight=table.right.toDouble()
+        val railTop=table.top.toDouble();val railBottom=table.bottom.toDouble()
         val atRail=(gx-railLeft<4*s && inX<0)||(railRight-gx<4*s && inX>0)||
             (gy-railTop<4*s && inY<0)||(railBottom-gy<4*s && inY>0)
         val scores=DoubleArray(720){-100.0}
@@ -260,9 +260,9 @@ internal object LineDetector {
         for(j in 0..32){
             val d=(44+j*2)*s
             val x=gx+dx*d;val y=gy+dy*d
-            if(!contrast(x,y,dx,dy))continue
+            if(!nearContrast(x,y,dx,dy))continue
             var cross=0.0;var nc=0
-            for(q in -3..3) {val off=q*s; if(at(mask,x-dy*off,y+dx*off)>0){cross+=off;nc++}}
+            for(q in -3..3) {val off=q*s; if(contrast(x-dy*off,y+dx*off,dx,dy)){cross+=off;nc++}}
             if(nc==0)continue
             cross/=nc
             n++;st+=d;su+=cross;stt+=d*d;stu+=d*cross;last=d
@@ -319,12 +319,10 @@ internal object LineDetector {
 internal object BankGeometry {
     data class Segment(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
     data class Route(val segments: List<Segment>, val pocket: Boolean)
-    fun trace(line: AimLine, w: Int, h: Int): Route {
-        if (w <= 0 || h <= 0) return Route(emptyList(),false)
-        val s=w/1536f
-        val radius=14f*s
-        val left=w*.196f+radius; val right=w*.804f-radius
-        val top=h*.237f+radius; val bottom=h*.912f-radius
+    fun trace(line: AimLine, table: TableGeometry): Route {
+        val s=table.radius/14f
+        val left=table.left; val right=table.right
+        val top=table.top; val bottom=table.bottom
         if (left>=right || top>=bottom) return Route(emptyList(),false)
         val norm=hypot(line.dx,line.dy)
         if(norm<.001f) return Route(emptyList(),false)
@@ -345,25 +343,22 @@ internal object BankGeometry {
             val hitX=abs(tx-dist)<.05f
             val hitY=abs(ty-dist)<.05f
             // Check the actual ray against six pocket centres, not a rectangular corner zone.
-            val pockets=arrayOf(
-                Pair(w*.187f,h*.217f), Pair(w*.5f,h*.198f), Pair(w*.813f,h*.217f),
-                Pair(w*.187f,h*.933f), Pair(w*.5f,h*.948f), Pair(w*.813f,h*.933f)
-            )
+            val pockets=table.pockets
             var pocketDist=Float.POSITIVE_INFINITY
             for((px,py) in pockets) {
                 val vx=px-x;val vy=py-y
                 val along=vx*dx+vy*dy
                 val cross=abs(vx*dy-vy*dx)
-                val mouth=if(abs(px-w*.5f)<s) 29*s else 31*s
+                val mouth=if(abs(px-(left+right)/2)<s*8) 23*s else 26*s
                 if(along>=0f && along<=dist+60*s && cross<mouth) {
                     val entry=along-sqrt(max(0f,mouth*mouth-cross*cross))
-                    if(entry<=dist+12*s) pocketDist=min(pocketDist,max(0f,along))
+                    if(entry<=dist+5*s) pocketDist=min(pocketDist,max(0f,entry))
                 }
             }
             // If the rail contact is inside an opening, terminate there, never reflect.
-            val cornerMouth=min(abs(ex-left),abs(ex-right))<22*s &&
-                min(abs(ey-top),abs(ey-bottom))<22*s
-            val sideMouth=hitY && abs(ex-(left+right)/2)<24*s
+            val cornerMouth=min(abs(ex-left),abs(ex-right))<16*s &&
+                min(abs(ey-top),abs(ey-bottom))<16*s
+            val sideMouth=hitY && abs(ex-(left+right)/2)<20*s
             if(!pocketDist.isFinite() && (cornerMouth||sideMouth))pocketDist=dist
             val end=if(pocketDist.isFinite())pocketDist else dist
             val startGap=if(step==0)min(end,2*s)else 0f
@@ -374,5 +369,69 @@ internal object BankGeometry {
             x=ex; y=ey
         }
         return Route(result,false)
+    }
+}
+
+
+/** Fit the table to the visible pocket pattern, rather than to screen height.
+ * The six anchors use the dark pocket interiors; cushions are estimated from
+ * their relative geometry. If the anchor pair is inconsistent, draw nothing. */
+internal data class TableGeometry(
+    val left:Float,val top:Float,val right:Float,val bottom:Float,val radius:Float,
+    val pockets:List<Pair<Float,Float>>
+) {
+    fun scaled(sx:Float,sy:Float)=TableGeometry(left*sx,top*sy,right*sx,bottom*sy,
+        radius*(sx+sy)/2,pockets.map{Pair(it.first*sx,it.second*sy)})
+    companion object {
+        fun detect(p:IntArray,w:Int,h:Int):TableGeometry? {
+            if(w<400||h<200||p.size!=w*h)return null
+            val s=w/1536f
+            val stride=w+1
+            val integral=IntArray(stride*(h+1))
+            for(y in 0 until h){
+                var row=0
+                for(x in 0 until w){
+                    val c=p[y*w+x]
+                    if(maxOf(c shr 16 and 255,c shr 8 and 255,c and 255)<42)row++
+                    val i=(y+1)*stride+x+1
+                    integral[i]=integral[i-stride]+row
+                }
+            }
+            fun dark(x:Int,y:Int,r:Int):Float {
+                val x0=x-r;val y0=y-r;val x1=x+r+1;val y1=y+r+1
+                if(x0<0||y0<0||x1>w||y1>h)return 0f
+                return (integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0]).toFloat()/((2*r+1)*(2*r+1))
+            }
+            val step=max(1,(3*s).roundToInt())
+            val small=max(2,(12*s).roundToInt());val big=max(3,(26*s).roundToInt())
+            fun locate(x0:Float,y0:Float,range:Float):Pair<Float,Float>?{
+                var best=-1f;var out:Pair<Float,Float>?=null
+                val xs=max(small,(x0-24*s).toInt());val xe=min(w-small-1,(x0+24*s).toInt())
+                val ys=max(big,(y0-range*s).toInt());val ye=min(h-big-1,(y0+range*s).toInt())
+                if(xs>xe||ys>ye)return null
+                for(y in ys..ye step step)for(x in xs..xe step step){
+                    val a=dark(x,y,small);if(a<.72f)continue
+                    val q=a-.55f*dark(x,y,big)-.0009f*abs(y-y0)/s-.0015f*abs(x-x0)/s
+                    if(q>best){best=q;out=Pair(x.toFloat(),y.toFloat())}
+                }
+                return out
+            }
+            val tm=locate(w*.5f,h*.198f,105f)?:return null
+            val bm=locate(w*.5f,h*.948f,105f)?:return null
+            if(abs(tm.first-bm.first)>9*s||abs((bm.second-tm.second)-501*s)>35*s)return null
+            val tl=locate(w*.187f,tm.second+19*s,19f)
+            val tr=locate(w*.813f,tm.second+19*s,19f)
+            val bl=locate(w*.187f,bm.second-17*s,19f)
+            val br=locate(w*.813f,bm.second-17*s,19f)
+            if(listOf(tl,tr,bl,br).count{it!=null}<3)return null
+            val leftX=listOfNotNull(tl,bl).map{it.first}.average().toFloat()
+            val rightX=listOfNotNull(tr,br).map{it.first}.average().toFloat()
+            if(abs((rightX-leftX)-961*s)>35*s)return null
+            val xMid=(tm.first+bm.first)/2
+            val top=tm.second+33*s;val bottom=bm.second-30*s
+            val pockets=listOf(Pair(leftX,tm.second+5*s),Pair(xMid,tm.second-7*s),Pair(rightX,tm.second+5*s),
+                Pair(leftX,bm.second-1*s),Pair(xMid,bm.second+7*s),Pair(rightX,bm.second-1*s))
+            return TableGeometry(leftX+28*s,top,rightX-28*s,bottom,14*s,pockets)
+        }
     }
 }
