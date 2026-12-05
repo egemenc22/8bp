@@ -29,6 +29,14 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var guide: ExtensionView? = null
     private var stopButton: Button? = null
+    private var table: TableGeometry? = null
+    private var tableTime = 0L
+    private var ballTime = 0L
+    private var lastW = 0
+    private var lastH = 0
+    private var ballCache: List<BallDot> = emptyList()
+    private var previous: AimPaths? = null
+    private var pixelsCache = IntArray(0)
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -71,16 +79,54 @@ class OverlayService : Service() {
             }
             val w = sampled.width
             val h = sampled.height
-            val pixels = IntArray(w * h)
+            if (pixelsCache.size != w*h) pixelsCache=IntArray(w*h)
+            val pixels=pixelsCache
             sampled.getPixels(pixels, 0, w, 0, 0, w, h)
-            val paths = LineDetector.find(pixels, w, h)
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(w!=lastW||h!=lastH){
+                table=null;tableTime=0;ballTime=0;previous=null;ballCache=emptyList()
+                lastW=w;lastH=h
+            }
+            if(table==null || now-tableTime>=1000L){
+                val old=table
+                table=TableGeometry.detect(pixels,w,h)
+                tableTime=now
+                if(old!=table){ballTime=0;previous=null}
+            }
+            val bounds=table
+            if(bounds==null){previous=null;guide?.update(null,0,0);return}
+            val detected=LineDetector.find(pixels,w,h,bounds)
+            if(detected==null){
+                previous=null;ballTime=0;guide?.update(null,0,0);return
+            }
+            // Suppress sub-pixel noise only on nearly unchanged shots.
+            // No stale aim line during motion, invalid detection or a large angle change.
+            fun smooth(current:AimLine?,old:AimLine?):AimLine?{
+                if(current==null||old==null)return current
+                val s=w/1536f
+                if(hypot(current.centerX-old.centerX,current.centerY-old.centerY)>1.8f*s)return current
+                val a=atan2(current.dy,current.dx);val b=atan2(old.dy,old.dx)
+                val delta=atan2(sin(a-b),cos(a-b))
+                if(abs(delta)>.018f)return current
+                val angle=b+delta*.7f
+                return current.copy(dx=cos(angle),dy=sin(angle))
+            }
+            val paths=AimPaths(smooth(detected.target,previous?.target),smooth(detected.cue,previous?.cue))
+            previous=paths
+            // Object balls are normally stationary while the cue is aimed.
+            // Refresh obstacle positions independently instead of scanning each frame.
+            if(ballTime==0L||now-ballTime>=300L){
+                ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
+                ballTime=now
+            }
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
-            val balls = if (paths == null) emptyList() else CollisionGeometry.scan(pixels,w,h).map { BallDot(it.x*sx,it.y*sy) }
-            guide?.update(paths?.let { AimPaths(it.target?.let { t -> scaled(t) }, it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height, balls)
+            val balls = ballCache.map { BallDot(it.x*sx,it.y*sy) }
+            guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
+                bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy))
         } catch (e: Exception) {
-            guide?.update(null, 0, 0)
+            previous=null;ballTime=0;guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
         } finally {
             if (sampled !== bitmap && !sampled.isRecycled) sampled.recycle()
@@ -147,7 +193,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList())
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null)
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -155,8 +201,8 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList()) {
-        frame = Frame(paths, w, h, balls)
+    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null) {
+        frame = Frame(paths, w, h, balls, table)
         postInvalidate()
     }
 
@@ -164,14 +210,15 @@ private class ExtensionView(context: Context) : View(context) {
         super.onDraw(canvas)
         val f = frame
         val paths = f.paths ?: return
+        val table=f.table?:return
         if (f.w == 0 || f.h == 0) return
         getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
-        val target = paths.target?.let { CollisionGeometry.trace(it, f.w, f.h, f.balls) }
+        val target = paths.target?.let { CollisionGeometry.trace(it, table, f.balls) }
         canvas.save()
-        canvas.clipRect(f.w*.17f-origin[0], f.h*.17f-origin[1],
-            f.w*.83f-origin[0], f.h*.98f-origin[1])
+        canvas.clipRect(table.left-50*s-origin[0],table.top-50*s-origin[1],
+            table.right+50*s-origin[0],table.bottom+50*s-origin[1])
         paint.color = Color.rgb(255, 230, 30)
         paint.pathEffect = null
         for (segment in target?.primary?.segments.orEmpty()) {
@@ -180,9 +227,9 @@ private class ExtensionView(context: Context) : View(context) {
         }
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
-            val prediction = CollisionGeometry.trace(cue, f.w, f.h, obstacles)
+            val prediction = CollisionGeometry.trace(cue, table, obstacles)
             val route = prediction.primary
-            paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.WHITE
+            paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.rgb(60,200,255)
             paint.strokeWidth = max(1.8f, 2.2f*s)
             paint.pathEffect = DashPathEffect(floatArrayOf(10f*s, 7f*s), 0f)
             for (segment in route.segments) {
@@ -198,7 +245,7 @@ private class ExtensionView(context: Context) : View(context) {
 
     private fun drawSecondary(canvas: Canvas, route: BankGeometry.Route?, s: Float) {
         if(route==null)return
-        paint.color=Color.rgb(70,240,255)
+        paint.color=Color.rgb(230,70,255)
         paint.strokeWidth=max(1.8f,2.2f*s)
         paint.pathEffect=null
         for(segment in route.segments)canvas.drawLine(segment.x1-origin[0],segment.y1-origin[1],segment.x2-origin[0],segment.y2-origin[1],paint)
@@ -214,11 +261,11 @@ internal object CollisionGeometry {
     data class Prediction(val primary:BankGeometry.Route,val secondary:BankGeometry.Route?)
     private data class Cut(val route:BankGeometry.Route,val hit:BallDot?,val nx:Float=0f,val ny:Float=0f)
 
-    fun scan(p:IntArray,w:Int,h:Int):List<BallDot> {
+    fun scan(p:IntArray,w:Int,h:Int,table:TableGeometry):List<BallDot> {
         val s=w/1536f
-        val left=(w*.196f).toInt();val right=(w*.804f).toInt()
-        val top=(h*.237f).toInt();val bottom=(h*.912f).toInt()
-        val margin=max(3,(19*s).roundToInt())
+        val left=(table.left-table.radius).toInt().coerceIn(0,w-1);val right=(table.right+table.radius).toInt().coerceIn(left+1,w)
+        val top=(table.top-table.radius).toInt().coerceIn(0,h-1);val bottom=(table.bottom+table.radius).toInt().coerceIn(top+1,h)
+        val margin=max(3,(17*s).roundToInt())
         val step=max(2,(4*s).roundToInt())
         if(w<400||h<200||p.size!=w*h)return emptyList()
         fun delta(a:Int,b:Int):Int = (abs((a shr 16 and 255)-(b shr 16 and 255))+abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a and 255)-(b and 255)))/3
@@ -257,11 +304,11 @@ internal object CollisionGeometry {
         return result
     }
 
-    fun trace(line:AimLine,w:Int,h:Int,balls:List<BallDot>):Prediction {
-        val s=w/1536f
+    fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>):Prediction {
+        val s=table.radius/14f
         val active=balls.filter { hypot(it.x-line.centerX,it.y-line.centerY)>19*s }
         val from=line.copy(x=line.centerX,y=line.centerY)
-        val cut=cut(BankGeometry.trace(from,w,h),active,28*s)
+        val cut=cut(BankGeometry.trace(from,table),active,28*s)
         // Keep the original visual start when it lies before the first event.
         val segs=cut.route.segments.toMutableList()
         if(segs.isNotEmpty()){
@@ -276,7 +323,7 @@ internal object CollisionGeometry {
         val hit=cut.hit?:return Prediction(primary,null)
         val second=AimLine(hit.x,hit.y,cut.nx,cut.ny)
         val others=active.filter { it!=hit }
-        val secondary=cut(BankGeometry.trace(second,w,h),others,28*s).route
+        val secondary=cut(BankGeometry.trace(second,table),others,28*s).route
         return Prediction(primary,secondary)
     }
 
