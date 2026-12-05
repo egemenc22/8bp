@@ -4,83 +4,115 @@ import kotlin.math.*
 
 internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float)
 
-/** Looks for the short, pale, thin object-ball guide, not the long cue guide. */
+/** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
     fun find(p: IntArray, w: Int, h: Int): AimLine? {
-        if (w < 400 || w < h || p.size != w * h) return null
-        val s = w / 1536.0
-        val l = (w * .195).toInt(); val r = (w * .805).toInt()
-        val t = (h * .24).toInt(); val b = (h * .91).toInt()
-        // Learn the cloth from the table interior, independently of its hue.
-        val histogram = IntArray(4096)
-        fun key(c: Int): Int = ((c shr 20 and 15) shl 8) or ((c shr 12 and 15) shl 4) or (c shr 4 and 15)
-        for (y in t until b step 9) for (x in l until r step 9) histogram[key(p[y*w+x])]++
-        val mode = histogram.indices.maxByOrNull { histogram[it] } ?: return null
-        val fr = (mode shr 8 and 15)*16+8
-        val fg = (mode shr 4 and 15)*16+8
-        val fb = (mode and 15)*16+8
-        val fl = (fr+fg+fb)/3
-        fun matchesCloth(c: Int): Boolean {
+        if (w < 400 || w < h || p.size != w*h) return null
+        val s=w/1536.0
+        val l=(w*.195).toInt(); val r=(w*.805).toInt()
+        val t=(h*.24).toInt(); val b=(h*.91).toInt()
+        val hist=IntArray(4096)
+        for(y in t until b step 9) for(x in l until r step 9) {
+            val c=p[y*w+x]
+            hist[((c shr 20 and 15) shl 8) or ((c shr 12 and 15) shl 4) or (c shr 4 and 15)]++
+        }
+        val mode=hist.indices.maxByOrNull { hist[it] } ?: return null
+        val fr=(mode shr 8 and 15)*16+8; val fg=(mode shr 4 and 15)*16+8; val fb=(mode and 15)*16+8
+        val fl=(fr+fg+fb)/3
+        val mask=ByteArray(p.size)
+        val cloth=ByteArray(p.size)
+        val light=ByteArray(p.size)
+        var count=0; var matches=0
+        for(y in t until b) for(x in l until r) {
+            val i=y*w+x; val c=p[i]
             val rr=c shr 16 and 255; val gg=c shr 8 and 255; val bb=c and 255
             val ll=(rr+gg+bb)/3
-            return abs((rr-gg)-(fr-fg)) <= 38 &&
-                abs((gg-bb)-(fg-fb)) <= 38 &&
-                abs(ll-fl) <= 62
+            light[i]=ll.toByte()
+            val same=abs((rr-gg)-(fr-fg))<=38 && abs((gg-bb)-(fg-fb))<=38 && abs(ll-fl)<=62
+            if(same) {cloth[i]=1; matches++}
+            if(ll>125 && maxOf(rr,gg,bb)-minOf(rr,gg,bb)<55 && (!same || ll>fl+30)) {mask[i]=1;count++}
         }
-        fun felt(x: Double, y: Double): Double {
-            val cx = x.roundToInt(); val cy = y.roundToInt(); val d = max(2, (5*s).roundToInt())
-            if (cx-d < l || cx+d >= r || cy-d < t || cy+d >= b) return -1.0
-            var n = 0; var yes = 0
-            for (yy in cy-d..cy+d) for (xx in cx-d..cx+d) { n++; if (matchesCloth(p[yy*w+xx])) yes++ }
-            return yes.toDouble()/n
+        if(matches < (r-l)*(b-t)*.55 || count<20 || count>(r-l)*(b-t)*.15) return null
+        fun index(x:Double,y:Double):Int {
+            val xx=x.roundToInt();val yy=y.roundToInt()
+            return if(xx in l until r && yy in t until b) yy*w+xx else -1
         }
-        var clothCount=0; var samples=0
-        for (y in t until b step 12) for (x in l until r step 12) { samples++; if (matchesCloth(p[y*w+x])) clothCount++ }
-        if (clothCount < samples*.55) return null
-        val mask = ByteArray(p.size)
-        for (y in t until b) for (x in l until r) {
-            val c=p[y*w+x]; val rr=c shr 16 and 255; val g=c shr 8 and 255; val bb=c and 255
-            val light=(rr+g+bb)/3
-            val chroma=maxOf(rr,g,bb)-minOf(rr,g,bb)
-            // The game's guideline is near neutral; separate it from the learned cloth.
-            if (light>125 && chroma<55 && (!matchesCloth(c) || light>fl+30)) mask[y*w+x]=1
+        fun at(a:ByteArray,x:Double,y:Double):Int {val i=index(x,y);return if(i<0) 0 else a[i].toInt() and 255}
+        val offsets=mutableSetOf<Pair<Int,Int>>()
+        for(k in 0 until 32) {
+            val a=k*2*PI/32
+            for(rad in 13..15) offsets.add(Pair((cos(a)*rad*s).roundToInt(),(sin(a)*rad*s).roundToInt()))
         }
-        val q=IntArray(p.size)
-        var best: AimLine?=null; var bestScore=0.0
-        for (y in t until b) for (x in l until r) {
-            val start=y*w+x; if(mask[start].toInt()!=1) continue
-            var n=1; var head=0; q[0]=start; mask[start]=0
-            var sx=0.0;var sy=0.0;var xx=0.0;var yy=0.0;var xy=0.0
-            while(head<n) {
-                val i=q[head++]; val cx=i%w;val cy=i/w
-                sx+=cx;sy+=cy;xx+=cx.toDouble()*cx;yy+=cy.toDouble()*cy;xy+=cx.toDouble()*cy
-                for (ny in max(t,cy-1)..min(b-1,cy+1)) for(nx in max(l,cx-1)..min(r-1,cx+1)) {
-                    val j=ny*w+nx;if(mask[j].toInt()==1){mask[j]=0;q[n++]=j}
-                }
-            }
-            if(n<max(8.0,18*s*s)||n>450*s*s)continue
-            val mx=sx/n;val my=sy/n;val a=xx/n-mx*mx;val d=yy/n-my*my;val c=xy/n-mx*my
-            val disc=hypot(a-d,2*c);val big=(a+d+disc)/2;val small=max(0.01,(a+d-disc)/2)
-            if(big/small<12 || sqrt(small)*3.46>8*s)continue
-            val angle=atan2(2*c,a-d)/2;val ux=cos(angle);val uy=sin(angle)
-            var lo=Double.POSITIVE_INFINITY;var hi=Double.NEGATIVE_INFINITY
-            for(k in 0 until n){val i=q[k];val v=(i%w-mx)*ux+(i/w-my)*uy;lo=min(lo,v);hi=max(hi,v)}
-            val len=hi-lo;if(len<18*s||len>70*s)continue
-            for(sign in intArrayOf(-1,1)){
-                val end=if(sign==1)hi else lo; val root=if(sign==1)lo else hi
-                val dx=ux*sign;val dy=uy*sign
-                val ex=mx+ux*end;val ey=my+uy*end;val rx=mx+ux*root;val ry=my+uy*root
-                val after=felt(ex+dx*11*s,ey+dy*11*s)
-                val before=felt(rx-dx*11*s,ry-dy*11*s)
-                if(after<.82||before<0||before>.25)continue
-                val side=6*s
-                val f1=felt(mx-dy*side,my+dx*side);val f2=felt(mx+dy*side,my-dx*side)
-                if(f1<.35||f2<.35)continue
-                val score=after-before + min(1.0,big/small/100.0)*.15
-                if(score>bestScore){bestScore=score;best=AimLine(ex.toFloat(),ey.toFloat(),dx.toFloat(),dy.toFloat())}
+        val votes=IntArray(p.size)
+        var bestVotes=0;var gx=0;var gy=0
+        for(y in t until b) for(x in l until r) if(mask[y*w+x].toInt()==1) {
+            for(o in offsets) {
+                val xx=x-o.first; val yy=y-o.second
+                if(xx !in l until r || yy !in t until b) continue
+                val v=++votes[yy*w+xx]
+                if(v>bestVotes){bestVotes=v;gx=xx;gy=yy}
             }
         }
-        return best
+        if(bestVotes<offsets.size*.60) return null
+        fun contrast(x:Double,y:Double,dx:Double,dy:Double):Boolean {
+            if(at(mask,x,y)==0) return false
+            val m=at(light,x,y)
+            val a=min(at(light,x-dy*3*s,y+dx*3*s),at(light,x-dy*4*s,y+dx*4*s))
+            val b0=min(at(light,x+dy*3*s,y-dx*3*s),at(light,x+dy*4*s,y-dx*4*s))
+            return m-max(a,b0)>35
+        }
+        val scores=DoubleArray(720){-100.0}
+        var best=-100.0;var bestAngle=0
+        for(k in scores.indices){
+            val a=k*PI/360;val dx=cos(a);val dy=sin(a)
+            val cx=gx+dx*28*s;val cy=gy+dy*28*s
+            var disk=0;var total=0
+            for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
+                val i=index(cx+xx*s,cy+yy*s);if(i<0)continue
+                total++;if(cloth[i].toInt()==0)disk++
+            }
+            if(total<30 || disk.toDouble()/total<.78)continue
+            var sides=0;var nside=0
+            for(q in intArrayOf(-18,-16,16,18)) for(z in -6..6 step 3) {
+                val i=index(cx-dy*q*s+dx*z*s,cy+dx*q*s+dy*z*s)
+                if(i<0)continue
+                nside++;if(cloth[i].toInt()==1)sides++
+            }
+            if(nside==0 || sides.toDouble()/nside<.30)continue
+            var score=0.0;var hits=0
+            for(j in 0 until 50){
+                val d=(31+j*1.5)*s
+                if(contrast(gx+dx*d,gy+dy*d,dx,dy)){hits++;score+=if(d<43*s)1.3 else .9}
+            }
+            if(hits<3)continue
+            score+=20.0*disk/total+8.0*sides/nside
+            scores[k]=score
+            if(score>best){best=score;bestAngle=k}
+        }
+        if(best<0)return null
+        // Average neighbouring equal scores to reduce pixel-grid jitter.
+        var aa=0.0;var weight=0.0
+        for(d in -5..5){val k=(bestAngle+d+720)%720;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
+        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/360
+        val dx=cos(angle);val dy=sin(angle)
+        // Fit only the exposed part of the thin guide, excluding the ball and contact ring.
+        var n=0;var st=0.0;var su=0.0;var stt=0.0;var stu=0.0;var last=42*s
+        for(j in 0..32){
+            val d=(44+j*2)*s
+            val x=gx+dx*d;val y=gy+dy*d
+            if(!contrast(x,y,dx,dy))continue
+            var cross=0.0;var nc=0
+            for(q in -3..3) {val off=q*s; if(at(mask,x-dy*off,y+dx*off)>0){cross+=off;nc++}}
+            if(nc==0)continue
+            cross/=nc
+            n++;st+=d;su+=cross;stt+=d*d;stu+=d*cross;last=d
+        }
+        val denom=n*stt-st*st
+        val slope=if(n>=6 && denom>0) ((n*stu-st*su)/denom).coerceIn(-.05,.05) else 0.0
+        val intercept=if(n>=6 && denom>0)(su-slope*st)/n else 0.0
+        val cross=intercept+slope*last
+        val vx=dx-dy*slope;val vy=dy+dx*slope;val norm=hypot(vx,vy)
+        return AimLine((gx+dx*last-dy*cross).toFloat(),(gy+dy*last+dx*cross).toFloat(),(vx/norm).toFloat(),(vy/norm).toFloat())
     }
 }
 
@@ -106,16 +138,24 @@ internal object BankGeometry {
             val dist=min(tx,ty)
             if(!dist.isFinite() || dist<0f) return result
             val ex=x+dx*dist; val ey=y+dy*dist
-            val startGap=if(step==0) min(dist,3f*s) else 0f
-            if(dist>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,ex,ey))
             val hitX=abs(tx-dist)<.05f
             val hitY=abs(ty-dist)<.05f
-            val pocketGap=24f*s
-            // Six pocket openings: don't reflect a ray directed into an opening.
-            val corner=(min(abs(ex-left),abs(ex-right))<pocketGap &&
-                min(abs(ey-top),abs(ey-bottom))<pocketGap)
-            val sidePocket=hitY && abs(ex-(left+right)/2f)<pocketGap
-            if(corner || sidePocket) return result
+            // Check the actual ray against six pocket centres, not a rectangular corner zone.
+            val pockets=arrayOf(
+                Pair(w*.187f,h*.217f), Pair(w*.5f,h*.198f), Pair(w*.813f,h*.217f),
+                Pair(w*.187f,h*.933f), Pair(w*.5f,h*.948f), Pair(w*.813f,h*.933f)
+            )
+            var pocketDist=Float.POSITIVE_INFINITY
+            for((px,py) in pockets) {
+                val vx=px-x;val vy=py-y
+                val along=vx*dx+vy*dy
+                val cross=abs(vx*dy-vy*dx)
+                if(along>=dist-12*s && along<=dist+55*s && cross<19*s) pocketDist=min(pocketDist,along)
+            }
+            val end=if(pocketDist.isFinite())pocketDist else dist
+            val startGap=if(step==0)min(end,2*s)else 0f
+            if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
+            if(pocketDist.isFinite())return result
             if(hitX) dx=-dx
             if(hitY) dy=-dy
             x=ex; y=ey
