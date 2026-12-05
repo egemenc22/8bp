@@ -2,7 +2,7 @@ package com.example.poolaimassist
 
 import kotlin.math.*
 
-internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float)
+internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float, val centerX: Float = x, val centerY: Float = y)
 internal data class AimPaths(val target: AimLine?, val cue: AimLine?)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
@@ -242,7 +242,7 @@ internal object LineDetector {
             val norm=hypot(cx-gx,cy-gy)
             if(norm<1)return visibleCue?.let { AimPaths(null,it) }
             val tx=(cx-gx)/norm;val ty=(cy-gy)/norm
-            val target=AimLine((cx+tx*15*s).toFloat(),(cy+ty*15*s).toFloat(),tx.toFloat(),ty.toFloat())
+            val target=AimLine((cx+tx*15*s).toFloat(),(cy+ty*15*s).toFloat(),tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
             val dot=ix*tx+iy*ty
             val ux=ix-dot*tx;val uy=iy-dot*ty
             val speed=hypot(ux,uy)
@@ -276,7 +276,7 @@ internal object LineDetector {
         // Start no further than the object's front edge; near a rail the
         // game can draw its short guide beyond the cushion.
         val reach=min(last,41*s)
-        val target=AimLine((gx+dx*reach-dy*(intercept+slope*reach)).toFloat(),(gy+dy*reach+dx*(intercept+slope*reach)).toFloat(),tx.toFloat(),ty.toFloat())
+        val target=AimLine((gx+dx*reach-dy*(intercept+slope*reach)).toFloat(),(gy+dy*reach+dx*(intercept+slope*reach)).toFloat(),tx.toFloat(),ty.toFloat(),(gx+dx*28*s).toFloat(),(gy+dy*28*s).toFloat())
 
         // Locate the visible short cue-ball exit near the contact ring.
         // A neutral centre-ball collision has an approximately tangent exit.
