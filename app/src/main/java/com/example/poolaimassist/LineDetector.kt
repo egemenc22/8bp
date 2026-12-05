@@ -20,6 +20,7 @@ internal object LineDetector {
         val mode=hist.indices.maxByOrNull { hist[it] } ?: return null
         val fr=(mode shr 8 and 15)*16+8; val fg=(mode shr 4 and 15)*16+8; val fb=(mode and 15)*16+8
         val fl=(fr+fg+fb)/3
+        val darkCloth=fl<95 && maxOf(fr,fg,fb)-minOf(fr,fg,fb)<24
         val mask=ByteArray(p.size)
         val cloth=ByteArray(p.size)
         val light=ByteArray(p.size)
@@ -161,7 +162,7 @@ internal object LineDetector {
                 val idx=index(x+i*s,y+j*s)
                 if(idx>=0){total++;if(cloth[idx].toInt()==0)filled++}
             }
-            return total>=20 && filled>=total*.44
+            return (total>=20 && filled>=total*.44) || (darkCloth && DarkBallGeometry.score(p,w,h,x,y,s)>0)
         }
         val objectBall=balls.filter{ball ->
             val vx=ball.x-gx;val vy=ball.y-gy
@@ -204,7 +205,7 @@ internal object LineDetector {
                 val x=gx+ux*diameter;val y=gy+uy*diameter
                 if(x<railLeft-2*s||x>railRight+2*s||y<railTop-2*s||y>railBottom+2*s)continue
                 if(!solidBall(x,y))continue
-                val q=circleEvidence(x,y)
+                val q=max(circleEvidence(x,y),if(darkCloth)DarkBallGeometry.score(p,w,h,x,y,s) else 0.0)
                 if(q>best){best=q;objX=x;objY=y}
             }
             if(best<27)return null
@@ -291,7 +292,7 @@ internal object LineDetector {
             for(k in -20..20) {
                 val a=tangent+k*PI/360
                 val ux=cos(a);val uy=sin(a)
-                if(ux*inX+uy*inY<.10)continue
+                if(!darkCloth && ux*inX+uy*inY<.10)continue
                 var hits=0;var near=0;var far=0;var end=16*s
                 for(j in 0..24) {
                     val d=(17+j*1.5)*s
@@ -300,8 +301,8 @@ internal object LineDetector {
                         if(j<9)near++ else far++
                     }
                 }
-                if(hits<5 || near<2 || far<2)continue
-                val score=hits+near*.6-abs(k)*.035
+                if(darkCloth){if(hits<3||near<2)continue}else if(hits<5 || near<2 || far<2)continue
+                val score=hits+near*.6-abs(k)*.035+if(darkCloth) (ux*inX+uy*inY)*1.0 else 0.0
                 if(score>bestCueScore){
                     bestCueScore=score
                     cue=AimLine(gx.toFloat(),gy.toFloat(),ux.toFloat(),uy.toFloat())
@@ -436,5 +437,67 @@ internal data class TableGeometry(
                 Pair(leftX,bm.second-1*s),Pair(xMid,bm.second+7*s),Pair(rightX,bm.second-1*s))
             return TableGeometry(leftX+28*s,top,rightX-28*s,bottom,14*s,pockets)
         }
+    }
+}
+
+
+/** Black ball on neutral dark felt: signed local contrast, dark core and
+ * specular highlight. Bright guides outside the disk are not evidence. */
+internal object DarkBallGeometry {
+    private val dirs=Array(24){i -> Pair(cos(i*PI/12),sin(i*PI/12))}
+    fun score(p:IntArray,w:Int,h:Int,x:Double,y:Double,s:Double):Double {
+        fun lum(xx:Double,yy:Double):Int {
+            val ix=xx.roundToInt();val iy=yy.roundToInt()
+            if(ix !in 0 until w||iy !in 0 until h)return -1
+            val c=p[iy*w+ix]
+            return ((c shr 16 and 255)+(c shr 8 and 255)+(c and 255))/3
+        }
+        var dark=0;var highlight=0
+        for(j in -8..8 step 4)for(i in -8..8 step 4)if(i*i+j*j<=64){
+            val v=lum(x+i*s,y+j*s)
+            if(v in 0..23)dark++
+            if(v>90)highlight++
+        }
+        if(dark<6||highlight<1)return 0.0
+        var n=0;var valid=0;var sum=0.0
+        for((ux,uy) in dirs){
+            val a=lum(x+ux*10*s,y+uy*10*s)
+            val b=lum(x+ux*18*s,y+uy*18*s)
+            if(a<0||b !in 23..124)continue
+            valid++
+            val d=b-a
+            if(d>=12)n++
+            sum+=d.coerceIn(0,75)
+        }
+        if(n<10||valid<12)return 0.0
+        return sum/24+n*2+dark*.7
+    }
+    fun find(p:IntArray,w:Int,h:Int,table:TableGeometry):BallDot?{
+        val s=table.radius/14.0
+        // Only activate on predominantly neutral dark felt.
+        var neutral=0;var total=0
+        val step=max(1,(37*s).roundToInt())
+        for(y in table.top.roundToInt()..table.bottom.roundToInt() step step)
+            for(x in table.left.roundToInt()..table.right.roundToInt() step step){
+                if(x !in 0 until w||y !in 0 until h)continue
+                val c=p[y*w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+                total++;if((r+g+b)/3<95&&maxOf(r,g,b)-minOf(r,g,b)<24)neutral++
+            }
+        if(total<10||neutral<total*.65)return null
+        var best=0.0;var bx=0;var by=0
+        val stride=max(1,(2*s).roundToInt())
+        for(y in table.top.roundToInt()..table.bottom.roundToInt() step stride)
+            for(x in table.left.roundToInt()..table.right.roundToInt() step stride){
+                val q=score(p,w,h,x.toDouble(),y.toDouble(),s)
+                if(q>best){best=q;bx=x;by=y}
+            }
+        if(best<45)return null
+        var xx=bx.toDouble();var yy=by.toDouble()
+        for(j in -3..3)for(i in -3..3){
+            val x=bx+i*.5*s;val y=by+j*.5*s
+            val q=score(p,w,h,x,y,s)
+            if(q>best){best=q;xx=x;yy=y}
+        }
+        return BallDot(xx.toFloat(),yy.toFloat())
     }
 }
