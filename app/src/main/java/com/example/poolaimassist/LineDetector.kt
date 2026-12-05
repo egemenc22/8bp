@@ -54,7 +54,7 @@ internal object LineDetector {
                 if(v>bestVotes){bestVotes=v;gx=xx;gy=yy}
             }
         }
-        if(bestVotes<offsets.size*.60) return null
+        if(bestVotes<offsets.size*.48) return null
         fun contrast(x:Double,y:Double,dx:Double,dy:Double):Boolean {
             if(at(mask,x,y)==0) return false
             val m=at(light,x,y)
@@ -62,10 +62,10 @@ internal object LineDetector {
             val b0=min(at(light,x+dy*3*s,y-dx*3*s),at(light,x+dy*4*s,y-dx*4*s))
             return m-max(a,b0)>35
         }
-        val scores=DoubleArray(1440){-100.0}
+        val scores=DoubleArray(720){-100.0}
         var best=-100.0;var bestAngle=0
         for(k in scores.indices){
-            val a=k*PI/720;val dx=cos(a);val dy=sin(a)
+            val a=k*PI/360;val dx=cos(a);val dy=sin(a)
             val cx=gx+dx*28*s;val cy=gy+dy*28*s
             var disk=0;var total=0
             for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
@@ -90,11 +90,65 @@ internal object LineDetector {
             scores[k]=score
             if(score>best){best=score;bestAngle=k}
         }
-        if(best<0)return null
+        if(best<0) {
+            // For a very short or absent object guide, use the contact-ring and
+            // adjacent ball centres, but only if the incoming guideline is visible.
+            var incomingAngle=0.0;var incomingScore=0
+            for(k in 0 until 360) {
+                val a=k*PI/180;val ux=cos(a);val uy=sin(a)
+                var hits=0
+                for(j in 0..20) {
+                    val d=(18+j*3)*s
+                    if(contrast(gx+ux*d,gy+uy*d,ux,uy))hits++
+                }
+                if(hits>incomingScore){incomingScore=hits;incomingAngle=a}
+            }
+            if(incomingScore<10)return null
+            val ix=-cos(incomingAngle);val iy=-sin(incomingAngle)
+            var bestCircle=0.0;var cx=0.0;var cy=0.0
+            fun edge(x:Double,y:Double):Double {
+                var total=0;var strong=0;var value=0.0
+                for(k in 0 until 24){
+                    val a=k*2*PI/24;val ux=cos(a);val uy=sin(a)
+                    val i=index(x+ux*11*s,y+uy*11*s)
+                    val j=index(x+ux*17*s,y+uy*17*s)
+                    if(i<0||j<0)continue
+                    val c=p[i];val q=p[j]
+                    val dr=(c shr 16 and 255)-(q shr 16 and 255)
+                    val dg=(c shr 8 and 255)-(q shr 8 and 255)
+                    val db=(c and 255)-(q and 255)
+                    val d=sqrt((dr*dr+dg*dg+db*db).toDouble())
+                    total++;if(d>30)strong++
+                    value+=min(d,100.0)
+                }
+                if(total<16||strong<total*.55)return 0.0
+                return value/total
+            }
+            for(k in 0 until 180) {
+                val a=k*PI/90;val ux=cos(a);val uy=sin(a)
+                if(ux*ix+uy*iy<.035)continue
+                for(rad in 27..31 step 2){
+                    val x=gx+ux*rad*s;val y=gy+uy*rad*s
+                    val q=edge(x,y)
+                    if(q>bestCircle){bestCircle=q;cx=x;cy=y}
+                }
+            }
+            if(bestCircle<36)return null
+            val norm=hypot(cx-gx,cy-gy)
+            if(norm<1)return null
+            val tx=(cx-gx)/norm;val ty=(cy-gy)/norm
+            val target=AimLine((cx+tx*15*s).toFloat(),(cy+ty*15*s).toFloat(),tx.toFloat(),ty.toFloat())
+            val dot=ix*tx+iy*ty
+            val ux=ix-dot*tx;val uy=iy-dot*ty
+            val speed=hypot(ux,uy)
+            // No cue path for a nearly straight collision.
+            val cue=if(speed>.15) AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat()) else null
+            return AimPaths(target,cue)
+        }
         // Average neighbouring equal scores to reduce pixel-grid jitter.
         var aa=0.0;var weight=0.0
-        for(d in -8..8){val k=(bestAngle+d+1440)%1440;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
-        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/720
+        for(d in -5..5){val k=(bestAngle+d+720)%720;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
+        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/360
         val dx=cos(angle);val dy=sin(angle)
         // Fit only the exposed part of the thin guide, excluding the ball and contact ring.
         var n=0;var st=0.0;var su=0.0;var stt=0.0;var stu=0.0;var last=42*s
@@ -160,7 +214,11 @@ internal object BankGeometry {
         val norm=hypot(line.dx,line.dy)
         if(norm<.001f) return Route(emptyList(),false)
         var dx=line.dx/norm; var dy=line.dy/norm
-        var x=line.x.coerceIn(left,right); var y=line.y.coerceIn(top,bottom)
+        var x=line.x; var y=line.y
+        // Do not teleport a guide that is already beyond the cushion back onto it.
+        if ((x<left && dx<0)||(x>right && dx>0)||(y<top && dy<0)||(y>bottom && dy>0))
+            return Route(emptyList(),false)
+        x=x.coerceIn(left,right);y=y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
         // At most one cushion rebound, ending at the next cushion or pocket.
         repeat(2) { step ->
@@ -181,8 +239,17 @@ internal object BankGeometry {
                 val vx=px-x;val vy=py-y
                 val along=vx*dx+vy*dy
                 val cross=abs(vx*dy-vy*dx)
-                if(along>=dist-12*s && along<=dist+55*s && cross<19*s) pocketDist=min(pocketDist,along)
+                val mouth=if(abs(px-w*.5f)<s) 29*s else 31*s
+                if(along>=0f && along<=dist+60*s && cross<mouth) {
+                    val entry=along-sqrt(max(0f,mouth*mouth-cross*cross))
+                    if(entry<=dist+12*s) pocketDist=min(pocketDist,max(0f,along))
+                }
             }
+            // If the rail contact is inside an opening, terminate there, never reflect.
+            val cornerMouth=min(abs(ex-left),abs(ex-right))<22*s &&
+                min(abs(ey-top),abs(ey-bottom))<22*s
+            val sideMouth=hitY && abs(ex-(left+right)/2)<24*s
+            if(!pocketDist.isFinite() && (cornerMouth||sideMouth))pocketDist=dist
             val end=if(pocketDist.isFinite())pocketDist else dist
             val startGap=if(step==0)min(end,2*s)else 0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
