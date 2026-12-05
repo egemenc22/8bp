@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import kotlin.math.*
 
@@ -28,7 +29,8 @@ class OverlayService : Service() {
     private var capture: CaptureEngine? = null
     private var windowManager: WindowManager? = null
     private var guide: ExtensionView? = null
-    private var stopButton: Button? = null
+    private var controlPanel: LinearLayout? = null
+    @Volatile private var aimMode = 1
     private var table: TableGeometry? = null
     private var tableTime = 0L
     private var ballTime = 0L
@@ -68,6 +70,7 @@ class OverlayService : Service() {
 
     private fun processFrame(bitmap: Bitmap) {
         var sampled = bitmap
+        val mode=aimMode
         try {
             if (bitmap.width <= bitmap.height) {
                 guide?.update(null, 0, 0)
@@ -100,7 +103,8 @@ class OverlayService : Service() {
                 ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
                 ballTime=now
             }
-            val detected=LineDetector.find(pixels,w,h,bounds,ballCache)
+            val noGuide=if(mode==2) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
+            val detected=if(mode==1) LineDetector.find(pixels,w,h,bounds,ballCache) else noGuide?.paths
             if(detected==null){
                 previous=null;guide?.update(null,0,0);return
             }
@@ -117,8 +121,9 @@ class OverlayService : Service() {
                 (!paths.ghostX.isFinite() || hypot(b.x-paths.ghostX,b.y-paths.ghostY)>=minContactDistance) &&
                 (!paths.whiteX.isFinite() || hypot(b.x-paths.whiteX,b.y-paths.whiteY)>bounds.radius*1.25f)
             }.map { BallDot(it.x*sx,it.y*sy) }
-            guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
-                bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy))
+            val incoming=noGuide?.incoming.orEmpty().map { BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy) }
+            if(mode==aimMode)guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
+                bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
             previous=null;ballTime=0;guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
@@ -147,11 +152,32 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= 28) params.layoutInDisplayCutoutMode =
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(v, params)
-        val button = Button(this).apply {
-            text = "Stop"
+        val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        val button=Button(this).apply {
+            text="Stop"
             setOnClickListener { stopSelf() }
         }
-        stopButton = button
+        panel.addView(button,LinearLayout.LayoutParams(-1,-2))
+        val modes=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+        val one=Button(this).apply { text="1"; minWidth=0; minimumWidth=0 }
+        val two=Button(this).apply { text="2"; minWidth=0; minimumWidth=0 }
+        val dp=resources.displayMetrics.density
+        val modeWidth=(42*dp).roundToInt()
+        val modeHeight=(42*dp).roundToInt()
+        modes.addView(one,LinearLayout.LayoutParams(modeWidth,modeHeight))
+        modes.addView(two,LinearLayout.LayoutParams(modeWidth,modeHeight))
+        panel.addView(modes)
+        fun choose(m:Int){
+            aimMode=m
+            one.alpha=if(m==1)1f else .55f
+            two.alpha=if(m==2)1f else .55f
+            one.isSelected=m==1;two.isSelected=m==2
+            guide?.update(null,0,0)
+        }
+        one.setOnClickListener{choose(1)}
+        two.setOnClickListener{choose(2)}
+        choose(1)
+        controlPanel=panel
         val controls = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
@@ -159,7 +185,7 @@ class OverlayService : Service() {
         controls.gravity = Gravity.TOP or Gravity.START
         controls.x = 24
         controls.y = 120
-        wm.addView(button, controls)
+        wm.addView(panel, controls)
     }
 
     private fun buildNotification(): Notification {
@@ -179,7 +205,8 @@ class OverlayService : Service() {
         capture?.stop()
         capture = null
         guide?.let { runCatching { windowManager?.removeView(it) } }
-        stopButton?.let { runCatching { windowManager?.removeView(it) } }
+        controlPanel?.let { runCatching { windowManager?.removeView(it) } }
+        controlPanel=null
         projection?.stop()
         projection = null
         super.onDestroy()
@@ -187,7 +214,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null)
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null,val incoming:List<BankGeometry.Segment> = emptyList())
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -195,8 +222,8 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null) {
-        frame = Frame(paths, w, h, balls, table)
+    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null, incoming:List<BankGeometry.Segment> = emptyList()) {
+        frame = Frame(paths, w, h, balls, table, incoming)
         postInvalidate()
     }
 
@@ -213,6 +240,10 @@ private class ExtensionView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(table.left-50*s-origin[0],table.top-50*s-origin[1],
             table.right+50*s-origin[0],table.bottom+50*s-origin[1])
+        paint.color=Color.rgb(80,235,160)
+        paint.pathEffect=null
+        for(segment in f.incoming)canvas.drawLine(segment.x1-origin[0],segment.y1-origin[1],
+            segment.x2-origin[0],segment.y2-origin[1],paint)
         paint.color = Color.rgb(255, 230, 30)
         paint.pathEffect = null
         for (segment in target?.primary?.segments.orEmpty()) {
@@ -387,5 +418,127 @@ internal object CollisionGeometry {
             out.add(seg)
         }
         return Cut(route,null)
+    }
+}
+
+
+/** Experimental guideline-free mode. Reads the rendered cue shaft behind
+ * the white ball and computes the first contact with equal-radius balls. */
+internal object CueOnlyDetector {
+    data class Result(val paths:AimPaths,val incoming:List<BankGeometry.Segment>)
+    private data class Ray(val ball:BallDot,val angle:Double,val score:Double)
+
+    fun find(p:IntArray,w:Int,h:Int,table:TableGeometry,balls:List<BallDot>):Result?{
+        if(w<400||h<200||p.size!=w*h)return null
+        val s=table.radius/14.0
+        fun pix(x:Double,y:Double):Int?{
+            val xx=x.roundToInt();val yy=y.roundToInt()
+            return if(xx in 0 until w&&yy in 0 until h)p[yy*w+xx] else null
+        }
+        fun delta(a:Int,b:Int):Double=(abs((a shr 16 and 255)-(b shr 16 and 255))+
+            abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a and 255)-(b and 255)))/3.0
+        fun white(c:Int):Boolean{
+            val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+            return r>158&&g>150&&b>110&&abs(r-g)<45&&abs(g-b)<65
+        }
+        fun whiteScore(x:Double,y:Double):Double{
+            var n=0;var good=0
+            for(j in -2..2)for(i in -2..2)if(i*i+j*j<=5){
+                val c=pix(x+i*4*s,y+j*4*s)?:continue
+                n++;if(white(c))good++
+            }
+            return if(n>=18)good.toDouble()/n else 0.0
+        }
+        val candidates=ArrayList<BallDot>()
+        for(b in balls)if(whiteScore(b.x.toDouble(),b.y.toDouble())>=.85)candidates.add(b)
+        // A cue ball near a rail can be missed by the ordinary circle scan.
+        val step=max(2,(5*s).roundToInt())
+        for(y in table.top.roundToInt()..table.bottom.roundToInt() step step)
+            for(x in table.left.roundToInt()..table.right.roundToInt() step step){
+                val c=pix(x.toDouble(),y.toDouble())?:continue
+                if(!white(c)||whiteScore(x.toDouble(),y.toDouble())<.96)continue
+                if(candidates.any{hypot(it.x-x,it.y-y)<20*s})continue
+                var sx=0.0;var sy=0.0;var n=0
+                for(j in -14..14 step 2)for(i in -14..14 step 2){
+                    val xx=x+i*s;val yy=y+j*s
+                    val q=pix(xx,yy)?:continue
+                    if(white(q)){sx+=xx;sy+=yy;n++}
+                }
+                if(n>=70)candidates.add(BallDot((sx/n).toFloat(),(sy/n).toFloat()))
+            }
+        if(candidates.isEmpty())return null
+        fun score(ball:BallDot,a:Double):Double{
+            val ux=cos(a);val uy=sin(a)
+            var hits=0;var near=0;var total=0;var run=0;var longest=0;var sum=0.0
+            for(j in 0..44){
+                val d=(22+j*5)*s
+                val x=ball.x+ux*d;val y=ball.y+uy*d
+                val c=pix(x,y)?:break
+                val l=pix(x-uy*8*s,y+ux*8*s)?:break
+                val r=pix(x+uy*8*s,y-ux*8*s)?:break
+                val v=min(delta(c,l),delta(c,r))
+                val brightness=((c shr 16 and 255)+(c shr 8 and 255)+(c and 255))/3
+                val on=v>27 && brightness>55
+                total++
+                if(on){
+                    hits++;run++;longest=max(longest,run)
+                    sum+=min(v,120.0)
+                    if(j<12)near++
+                }else run=0
+            }
+            if(total<9||hits<9||near<4||longest<5||hits.toDouble()/total<.45)return 0.0
+            return hits*2.0+near*3+longest*1.5+sum/100
+        }
+        var best:Ray?=null
+        for(ball in candidates)for(k in 0 until 180){
+            val a=k*PI/90
+            val q=score(ball,a)
+            if(q>(best?.score?:0.0))best=Ray(ball,a,q)
+        }
+        val coarse=best?:return null
+        var fine=coarse
+        for(k in -20..20){
+            val a=coarse.angle+k*PI/1800
+            val q=score(coarse.ball,a)
+            if(q>fine.score)fine=Ray(coarse.ball,a,q)
+        }
+        // The shaft points away from the shot, so reverse it.
+        val wx=fine.ball.x;val wy=fine.ball.y
+        val dx=-cos(fine.angle).toFloat();val dy=-sin(fine.angle).toFloat()
+        val ray=BankGeometry.trace(AimLine(wx,wy,dx,dy),table)
+        val obstacles=balls.filter{hypot(it.x-wx,it.y-wy)>table.radius*1.4f}
+        val incoming=ArrayList<BankGeometry.Segment>()
+        val diameter=2*table.radius
+        for(seg in ray.segments){
+            val vx=seg.x2-seg.x1;val vy=seg.y2-seg.y1
+            val len=hypot(vx,vy)
+            if(len<.001f)continue
+            val ux=vx/len;val uy=vy/len
+            var bestD=len;var hit:BallDot?=null
+            for(b in obstacles){
+                val bx=b.x-seg.x1;val by=b.y-seg.y1
+                val along=bx*ux+by*uy;val cross=bx*uy-by*ux
+                if(along<=0f||abs(cross)>=diameter)continue
+                val entry=along-sqrt(max(0f,diameter*diameter-cross*cross))
+                if(entry< -table.radius*.25f)continue
+                val d=max(0f,entry)
+                if(d<bestD){bestD=d;hit=b}
+            }
+            val ball=hit
+            if(ball==null){incoming.add(seg);continue}
+            val gx=seg.x1+ux*bestD;val gy=seg.y1+uy*bestD
+            incoming.add(seg.copy(x2=gx,y2=gy))
+            val nx=ball.x-gx;val ny=ball.y-gy
+            val n=hypot(nx,ny)
+            if(n<.001f)return null
+            val tx=nx/n;val ty=ny/n
+            val target=AimLine(ball.x,ball.y,tx,ty)
+            val dot=ux*tx+uy*ty
+            val cx=ux-dot*tx;val cy=uy-dot*ty
+            val speed=hypot(cx,cy)
+            val cue=if(speed>.15f)AimLine(gx,gy,cx/speed,cy/speed)else null
+            return Result(AimPaths(target,cue,gx,gy,wx,wy),incoming)
+        }
+        return Result(AimPaths(null,null,whiteX=wx,whiteY=wy),incoming)
     }
 }
