@@ -153,10 +153,20 @@ internal object LineDetector {
         // Anchor to the actual object ball whenever its centre is verified.
         // The contact ring belongs to the moving cue ball, not the object ball.
         val diameter=2.0*table.radius
+        // A cached ball is only a candidate; require solid ball interior in
+        // the current frame, not a hollow aiming ring or a guide crossing.
+        fun solidBall(x:Double,y:Double):Boolean {
+            var filled=0;var total=0
+            for(j in -8..8 step 2)for(i in -8..8 step 2)if(i*i+j*j<=64){
+                val idx=index(x+i*s,y+j*s)
+                if(idx>=0){total++;if(cloth[idx].toInt()==0)filled++}
+            }
+            return total>=20 && filled>=total*.44
+        }
         val objectBall=balls.filter{ball ->
             val vx=ball.x-gx;val vy=ball.y-gy
             val dist=hypot(vx.toDouble(),vy.toDouble())
-            abs(dist-diameter)<5*s && vx*inX+vy*inY>=-s &&
+            abs(dist-diameter)<5*s && vx*inX+vy*inY>=-s && solidBall(ball.x.toDouble(),ball.y.toDouble()) &&
                 hypot(ball.x-whiteX,ball.y-whiteY)>diameter*.7
         }.minByOrNull{abs(hypot((it.x-gx).toDouble(),(it.y-gy).toDouble())-diameter)}
         if(atRail && objectBall==null){
@@ -193,6 +203,7 @@ internal object LineDetector {
                 if(ux*inX+uy*inY<-.02)continue
                 val x=gx+ux*diameter;val y=gy+uy*diameter
                 if(x<railLeft-2*s||x>railRight+2*s||y<railTop-2*s||y>railBottom+2*s)continue
+                if(!solidBall(x,y))continue
                 val q=circleEvidence(x,y)
                 if(q>best){best=q;objX=x;objY=y}
             }
@@ -207,7 +218,7 @@ internal object LineDetector {
             val points=ArrayList<Sample>()
             var gap=0
             for(j in 0..49){
-                val d=(12+j*1.5)*s
+                val d=(table.radius/s+2+j*1.5)*s
                 val x=objX+ux*d;val y=objY+uy*d
                 var sum=0.0;var mass=0.0
                 for(q in -6..6){
@@ -231,8 +242,9 @@ internal object LineDetector {
         for(k in -60..60){
             val a=normal+k*PI/360
             val points=readRay(a)
-            if(points.size<4)continue
+            if(points.size<7)continue
             val span=points.last().t-points.first().t
+            if(span<9*s)continue
             val score=points.size+span/s*.25-abs(k)*.025
             if(score>evidence){evidence=score;angle=a;samples=points}
         }
@@ -250,15 +262,22 @@ internal object LineDetector {
             val initial=fit
             fit=regress(samples.filter{abs(it.u-initial.first-initial.second*it.t)<1.2*s})
         }
+        // A short highlight is not a measured ray. Revert to the contact
+        // normal unless a contiguous guide provides a valid line fit.
+        if(fit==null){angle=normal;samples=emptyList()}
         val dx=cos(angle);val dy=sin(angle)
         val slope=fit?.second?:0.0
         val norm=hypot(dx-dy*slope,dy+dx*slope)
-        val tx=(dx-dy*slope)/norm;val ty=(dy+dx*slope)/norm
-        val offset=fit?.first?:0.0
+        val fittedAngle=atan2(dy+dx*slope,dx-dy*slope)
+        val deviation=abs(atan2(sin(fittedAngle-normal),cos(fittedAngle-normal)))
+        val acceptFit=fit!=null && deviation<=15*PI/180 && abs(fit.first)<=4*s
+        val tx=if(acceptFit)cos(fittedAngle) else cos(normal)
+        val ty=if(acceptFit)sin(fittedAngle) else sin(normal)
+        val offset=if(acceptFit)fit?.first?:0.0 else 0.0
         val baseX=objX-dy*offset;val baseY=objY+dx*offset
         val along=(objX-baseX)*tx+(objY-baseY)*ty
         val cx=baseX+tx*along;val cy=baseY+ty*along
-        val reach=if(samples.isEmpty())table.radius.toDouble() else max(table.radius.toDouble(),samples.last().t*norm)
+        val reach=if(!acceptFit||samples.isEmpty())table.radius.toDouble() else max(table.radius.toDouble(),samples.last().t*norm)
         val target=AimLine((cx+tx*reach).toFloat(),(cy+ty*reach).toFloat(),
             tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
 
