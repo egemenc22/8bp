@@ -77,7 +77,7 @@ class OverlayService : Service() {
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy)
-            guide?.update(paths?.let { AimPaths(scaled(it.target), it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height)
+            guide?.update(paths?.let { AimPaths(it.target?.let { t -> scaled(t) }, it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height)
         } catch (e: Exception) {
             guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
@@ -167,13 +167,13 @@ private class ExtensionView(context: Context) : View(context) {
         getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
-        val target = BankGeometry.trace(paths.target, f.w, f.h)
+        val target = paths.target?.let { BankGeometry.trace(it, f.w, f.h) }
         canvas.save()
         canvas.clipRect(f.w*.17f-origin[0], f.h*.17f-origin[1],
             f.w*.83f-origin[0], f.h*.98f-origin[1])
         paint.color = Color.rgb(255, 230, 30)
         paint.pathEffect = null
-        for (segment in target.segments) {
+        for (segment in target?.segments.orEmpty()) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
         }
