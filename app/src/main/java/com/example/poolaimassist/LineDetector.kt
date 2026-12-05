@@ -3,7 +3,7 @@ package com.example.poolaimassist
 import kotlin.math.*
 
 internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float)
-internal data class AimPaths(val target: AimLine, val cue: AimLine?)
+internal data class AimPaths(val target: AimLine?, val cue: AimLine?)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
@@ -54,7 +54,44 @@ internal object LineDetector {
                 if(v>bestVotes){bestVotes=v;gx=xx;gy=yy}
             }
         }
-        if(bestVotes<offsets.size*.48) return null
+        if(bestVotes<offsets.size*.38) return null
+        // A true contact ring has a hollow interior; solid white balls and
+        // numbered stripes should not win the circle vote.
+        var ringScore=Double.NEGATIVE_INFINITY
+        val minVotes=max(8,(offsets.size*.38).toInt())
+        val peakRadius=max(2,(3*s).roundToInt())
+        for(yy in t until b) for(xx in l until r) {
+            val v=votes[yy*w+xx]
+            if(v<minVotes)continue
+            var peak=true
+            for(j in max(t,yy-peakRadius)..min(b-1,yy+peakRadius)) {
+                for(i in max(l,xx-peakRadius)..min(r-1,xx+peakRadius)) {
+                    if(votes[j*w+i]>v){peak=false;break}
+                }
+                if(!peak)break
+            }
+            if(!peak)continue
+            var filled=0;var inner=0
+            for(j in -8..8 step 2)for(i in -8..8 step 2)if(i*i+j*j<=64) {
+                inner++;if(at(mask,xx+i*s,yy+j*s)>0)filled++
+            }
+            if(filled>inner*.48)continue
+            var ring=0;var visible=0
+            for(k in 0 until 32) {
+                val a=k*2*PI/32
+                var on=false
+                for(rad in 12..16) {
+                    val i=index(xx+cos(a)*rad*s,yy+sin(a)*rad*s)
+                    if(i>=0){if(mask[i].toInt()!=0)on=true}
+                }
+                if(on)ring++
+                visible++
+            }
+            if(ring<visible*.45)continue
+            val score=v.toDouble()/offsets.size+ring/32.0-filled.toDouble()/inner
+            if(score>ringScore){ringScore=score;gx=xx;gy=yy}
+        }
+        if(!ringScore.isFinite())return null
         fun contrast(x:Double,y:Double,dx:Double,dy:Double):Boolean {
             if(at(mask,x,y)==0) return false
             val m=at(light,x,y)
@@ -103,7 +140,29 @@ internal object LineDetector {
                 }
                 if(hits>incomingScore){incomingScore=hits;incomingAngle=a}
             }
-            if(incomingScore<10)return null
+            if(incomingScore<7)return null
+            // Independently read the short outgoing cue guide. This works even
+            // when the object-ball guide is only a point or hidden by a ball.
+            var visibleCue: AimLine?=null
+            var cueEvidence=0.0
+            for(k in 0 until 720) {
+                val a=k*PI/360;val ux=cos(a);val uy=sin(a)
+                val relation=cos(a-incomingAngle)
+                if(relation>.45)continue
+                var hits=0;var near=0;var end=15*s
+                for(j in 0..22) {
+                    val d=(16+j*1.6)*s
+                    if(contrast(gx+ux*d,gy+uy*d,ux,uy)){
+                        hits++;end=d;if(j<8)near++
+                    }
+                }
+                if(hits<3||near<1)continue
+                val evidence=hits+near*.6
+                if(evidence>cueEvidence){
+                    cueEvidence=evidence
+                    visibleCue=AimLine((gx+ux*end).toFloat(),(gy+uy*end).toFloat(),ux.toFloat(),uy.toFloat())
+                }
+            }
             val ix=-cos(incomingAngle);val iy=-sin(incomingAngle)
             var bestCircle=0.0;var cx=0.0;var cy=0.0
             fun edge(x:Double,y:Double):Double {
@@ -121,21 +180,21 @@ internal object LineDetector {
                     total++;if(d>30)strong++
                     value+=min(d,100.0)
                 }
-                if(total<16||strong<total*.55)return 0.0
+                if(total<12||strong<total*.42)return 0.0
                 return value/total
             }
             for(k in 0 until 180) {
                 val a=k*PI/90;val ux=cos(a);val uy=sin(a)
-                if(ux*ix+uy*iy<.035)continue
+                if(ux*ix+uy*iy<-.025)continue
                 for(rad in 27..31 step 2){
                     val x=gx+ux*rad*s;val y=gy+uy*rad*s
                     val q=edge(x,y)
                     if(q>bestCircle){bestCircle=q;cx=x;cy=y}
                 }
             }
-            if(bestCircle<36)return null
+            if(bestCircle<29)return visibleCue?.let { AimPaths(null,it) }
             val norm=hypot(cx-gx,cy-gy)
-            if(norm<1)return null
+            if(norm<1)return visibleCue?.let { AimPaths(null,it) }
             val tx=(cx-gx)/norm;val ty=(cy-gy)/norm
             val target=AimLine((cx+tx*15*s).toFloat(),(cy+ty*15*s).toFloat(),tx.toFloat(),ty.toFloat())
             val dot=ix*tx+iy*ty
@@ -143,7 +202,7 @@ internal object LineDetector {
             val speed=hypot(ux,uy)
             // No cue path for a nearly straight collision.
             val cue=if(speed>.15) AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat()) else null
-            return AimPaths(target,cue)
+            return AimPaths(target,visibleCue ?: cue)
         }
         // Average neighbouring equal scores to reduce pixel-grid jitter.
         var aa=0.0;var weight=0.0
