@@ -3,10 +3,11 @@ package com.example.poolaimassist
 import kotlin.math.*
 
 internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float)
+internal data class AimPaths(val target: AimLine, val cue: AimLine?)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
-    fun find(p: IntArray, w: Int, h: Int): AimLine? {
+    fun find(p: IntArray, w: Int, h: Int): AimPaths? {
         if (w < 400 || w < h || p.size != w*h) return null
         val s=w/1536.0
         val l=(w*.195).toInt(); val r=(w*.805).toInt()
@@ -61,10 +62,10 @@ internal object LineDetector {
             val b0=min(at(light,x+dy*3*s,y-dx*3*s),at(light,x+dy*4*s,y-dx*4*s))
             return m-max(a,b0)>35
         }
-        val scores=DoubleArray(720){-100.0}
+        val scores=DoubleArray(1440){-100.0}
         var best=-100.0;var bestAngle=0
         for(k in scores.indices){
-            val a=k*PI/360;val dx=cos(a);val dy=sin(a)
+            val a=k*PI/720;val dx=cos(a);val dy=sin(a)
             val cx=gx+dx*28*s;val cy=gy+dy*28*s
             var disk=0;var total=0
             for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
@@ -92,8 +93,8 @@ internal object LineDetector {
         if(best<0)return null
         // Average neighbouring equal scores to reduce pixel-grid jitter.
         var aa=0.0;var weight=0.0
-        for(d in -5..5){val k=(bestAngle+d+720)%720;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
-        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/360
+        for(d in -8..8){val k=(bestAngle+d+1440)%1440;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
+        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/720
         val dx=cos(angle);val dy=sin(angle)
         // Fit only the exposed part of the thin guide, excluding the ball and contact ring.
         var n=0;var st=0.0;var su=0.0;var stt=0.0;var stu=0.0;var last=42*s
@@ -108,26 +109,56 @@ internal object LineDetector {
             n++;st+=d;su+=cross;stt+=d*d;stu+=d*cross;last=d
         }
         val denom=n*stt-st*st
-        val slope=if(n>=6 && denom>0) ((n*stu-st*su)/denom).coerceIn(-.05,.05) else 0.0
+        val slope=if(n>=6 && denom>0 && denom/n/n>20*s*s) ((n*stu-st*su)/denom).coerceIn(-.035,.035) else 0.0
         val intercept=if(n>=6 && denom>0)(su-slope*st)/n else 0.0
         val cross=intercept+slope*last
         val vx=dx-dy*slope;val vy=dy+dx*slope;val norm=hypot(vx,vy)
-        return AimLine((gx+dx*last-dy*cross).toFloat(),(gy+dy*last+dx*cross).toFloat(),(vx/norm).toFloat(),(vy/norm).toFloat())
+        val tx=vx/norm;val ty=vy/norm
+        val target=AimLine((gx+dx*last-dy*cross).toFloat(),(gy+dy*last+dx*cross).toFloat(),tx.toFloat(),ty.toFloat())
+
+        // Locate the visible short cue-ball exit near the contact ring.
+        // A neutral centre-ball collision has an approximately tangent exit.
+        // Do not invent a route when there is no visible supporting guide.
+        var cue: AimLine?=null
+        var bestCueScore=0.0
+        for(sign in intArrayOf(-1,1)) {
+            val tangent=atan2(ty,tx)+sign*PI/2
+            for(k in -20..20) {
+                val a=tangent+k*PI/360
+                val ux=cos(a);val uy=sin(a)
+                var hits=0;var near=0;var far=0;var end=16*s
+                for(j in 0..24) {
+                    val d=(17+j*1.5)*s
+                    if(contrast(gx+ux*d,gy+uy*d,ux,uy)) {
+                        hits++;end=d
+                        if(j<9)near++ else far++
+                    }
+                }
+                if(hits<5 || near<2 || far<2)continue
+                val score=hits+near*.6-abs(k)*.035
+                if(score>bestCueScore){
+                    bestCueScore=score
+                    cue=AimLine((gx+ux*end).toFloat(),(gy+uy*end).toFloat(),ux.toFloat(),uy.toFloat())
+                }
+            }
+        }
+        return AimPaths(target,cue)
     }
 }
 
 /** A ball-centre ray reflected off a rectangular cushion, with pocket gaps. */
 internal object BankGeometry {
     data class Segment(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
-    fun trace(line: AimLine, w: Int, h: Int): List<Segment> {
-        if (w <= 0 || h <= 0) return emptyList()
+    data class Route(val segments: List<Segment>, val pocket: Boolean)
+    fun trace(line: AimLine, w: Int, h: Int): Route {
+        if (w <= 0 || h <= 0) return Route(emptyList(),false)
         val s=w/1536f
         val radius=14f*s
         val left=w*.196f+radius; val right=w*.804f-radius
         val top=h*.237f+radius; val bottom=h*.912f-radius
-        if (left>=right || top>=bottom) return emptyList()
+        if (left>=right || top>=bottom) return Route(emptyList(),false)
         val norm=hypot(line.dx,line.dy)
-        if(norm<.001f) return emptyList()
+        if(norm<.001f) return Route(emptyList(),false)
         var dx=line.dx/norm; var dy=line.dy/norm
         var x=line.x.coerceIn(left,right); var y=line.y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
@@ -136,7 +167,7 @@ internal object BankGeometry {
             val tx=when { dx>.0001f -> (right-x)/dx; dx<-.0001f -> (left-x)/dx; else -> Float.POSITIVE_INFINITY }
             val ty=when { dy>.0001f -> (bottom-y)/dy; dy<-.0001f -> (top-y)/dy; else -> Float.POSITIVE_INFINITY }
             val dist=min(tx,ty)
-            if(!dist.isFinite() || dist<0f) return result
+            if(!dist.isFinite() || dist<0f) return Route(result,false)
             val ex=x+dx*dist; val ey=y+dy*dist
             val hitX=abs(tx-dist)<.05f
             val hitY=abs(ty-dist)<.05f
@@ -155,11 +186,11 @@ internal object BankGeometry {
             val end=if(pocketDist.isFinite())pocketDist else dist
             val startGap=if(step==0)min(end,2*s)else 0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
-            if(pocketDist.isFinite())return result
+            if(pocketDist.isFinite())return Route(result,true)
             if(hitX) dx=-dx
             if(hitY) dy=-dy
             x=ex; y=ey
         }
-        return result
+        return Route(result,false)
     }
 }
