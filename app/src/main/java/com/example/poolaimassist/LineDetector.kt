@@ -99,10 +99,33 @@ internal object LineDetector {
             val b0=min(at(light,x+dy*3*s,y-dx*3*s),at(light,x+dy*4*s,y-dx*4*s))
             return m-max(a,b0)>35
         }
+        // Identify the long guide pointing back to the white ball BEFORE
+        // considering either outgoing branch. Never extend that incoming ray.
+        var incomingAngle=0.0
+        var incomingScore=0.0
+        var incomingHits=0
+        for(k in 0 until 720) {
+            val a=k*PI/360;val ux=cos(a);val uy=sin(a)
+            var hits=0;var near=0;var far=0
+            for(j in 0..49) {
+                val d=(18+j*4)*s
+                if(contrast(gx+ux*d,gy+uy*d,ux,uy)){
+                    hits++
+                    if(j<9)near++
+                    if(j>=16)far++
+                }
+            }
+            if(near<3 || hits<6)continue
+            val score=hits+far*.8+near*.4
+            if(score>incomingScore){incomingScore=score;incomingAngle=a;incomingHits=hits}
+        }
+        if(incomingHits<6)return null
+        val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
         val scores=DoubleArray(720){-100.0}
         var best=-100.0;var bestAngle=0
         for(k in scores.indices){
             val a=k*PI/360;val dx=cos(a);val dy=sin(a)
+            if(dx*inX+dy*inY<-.02)continue
             val cx=gx+dx*28*s;val cy=gy+dy*28*s
             var disk=0;var total=0
             for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
@@ -130,17 +153,6 @@ internal object LineDetector {
         if(best<0) {
             // For a very short or absent object guide, use the contact-ring and
             // adjacent ball centres, but only if the incoming guideline is visible.
-            var incomingAngle=0.0;var incomingScore=0
-            for(k in 0 until 360) {
-                val a=k*PI/180;val ux=cos(a);val uy=sin(a)
-                var hits=0
-                for(j in 0..20) {
-                    val d=(18+j*3)*s
-                    if(contrast(gx+ux*d,gy+uy*d,ux,uy))hits++
-                }
-                if(hits>incomingScore){incomingScore=hits;incomingAngle=a}
-            }
-            if(incomingScore<7)return null
             // Independently read the short outgoing cue guide. This works even
             // when the object-ball guide is only a point or hidden by a ball.
             var visibleCue: AimLine?=null
@@ -148,7 +160,7 @@ internal object LineDetector {
             for(k in 0 until 720) {
                 val a=k*PI/360;val ux=cos(a);val uy=sin(a)
                 val relation=cos(a-incomingAngle)
-                if(relation>.45)continue
+                if(relation>.10)continue
                 var hits=0;var near=0;var end=15*s
                 for(j in 0..22) {
                     val d=(16+j*1.6)*s
@@ -202,7 +214,7 @@ internal object LineDetector {
             val speed=hypot(ux,uy)
             // No cue path for a nearly straight collision.
             val cue=if(speed>.15) AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat()) else null
-            return AimPaths(target,visibleCue ?: cue)
+            return AimPaths(target,cue ?: visibleCue)
         }
         // Average neighbouring equal scores to reduce pixel-grid jitter.
         var aa=0.0;var weight=0.0
@@ -227,7 +239,10 @@ internal object LineDetector {
         val cross=intercept+slope*last
         val vx=dx-dy*slope;val vy=dy+dx*slope;val norm=hypot(vx,vy)
         val tx=vx/norm;val ty=vy/norm
-        val target=AimLine((gx+dx*last-dy*cross).toFloat(),(gy+dy*last+dx*cross).toFloat(),tx.toFloat(),ty.toFloat())
+        // Start no further than the object's front edge; near a rail the
+        // game can draw its short guide beyond the cushion.
+        val reach=min(last,41*s)
+        val target=AimLine((gx+dx*reach-dy*(intercept+slope*reach)).toFloat(),(gy+dy*reach+dx*(intercept+slope*reach)).toFloat(),tx.toFloat(),ty.toFloat())
 
         // Locate the visible short cue-ball exit near the contact ring.
         // A neutral centre-ball collision has an approximately tangent exit.
@@ -239,6 +254,7 @@ internal object LineDetector {
             for(k in -20..20) {
                 val a=tangent+k*PI/360
                 val ux=cos(a);val uy=sin(a)
+                if(ux*inX+uy*inY<.10)continue
                 var hits=0;var near=0;var far=0;var end=16*s
                 for(j in 0..24) {
                     val d=(17+j*1.5)*s
@@ -251,9 +267,15 @@ internal object LineDetector {
                 val score=hits+near*.6-abs(k)*.035
                 if(score>bestCueScore){
                     bestCueScore=score
-                    cue=AimLine((gx+ux*end).toFloat(),(gy+uy*end).toFloat(),ux.toFloat(),uy.toFloat())
+                    cue=AimLine(gx.toFloat(),gy.toFloat(),ux.toFloat(),uy.toFloat())
                 }
             }
+        }
+        if(cue==null) {
+            val dot=inX*tx+inY*ty
+            val ux=inX-dot*tx;val uy=inY-dot*ty
+            val speed=hypot(ux,uy)
+            if(speed>.15)cue=AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat())
         }
         return AimPaths(target,cue)
     }
