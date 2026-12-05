@@ -95,30 +95,18 @@ class OverlayService : Service() {
             }
             val bounds=table
             if(bounds==null){previous=null;guide?.update(null,0,0);return}
-            val detected=LineDetector.find(pixels,w,h,bounds)
-            if(detected==null){
-                previous=null;ballTime=0;guide?.update(null,0,0);return
-            }
-            // Suppress sub-pixel noise only on nearly unchanged shots.
-            // No stale aim line during motion, invalid detection or a large angle change.
-            fun smooth(current:AimLine?,old:AimLine?):AimLine?{
-                if(current==null||old==null)return current
-                val s=w/1536f
-                if(hypot(current.centerX-old.centerX,current.centerY-old.centerY)>1.8f*s)return current
-                val a=atan2(current.dy,current.dx);val b=atan2(old.dy,old.dx)
-                val delta=atan2(sin(a-b),cos(a-b))
-                if(abs(delta)>.018f)return current
-                val angle=b+delta*.7f
-                return current.copy(dx=cos(angle),dy=sin(angle))
-            }
-            val paths=AimPaths(smooth(detected.target,previous?.target),smooth(detected.cue,previous?.cue))
-            previous=paths
-            // Object balls are normally stationary while the cue is aimed.
-            // Refresh obstacle positions independently instead of scanning each frame.
-            if(ballTime==0L||now-ballTime>=300L){
+            // Refresh the shared ball centres before detecting a target branch.
+            if(ballTime==0L||now-ballTime>=180L){
                 ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
                 ballTime=now
             }
+            val detected=LineDetector.find(pixels,w,h,bounds,ballCache)
+            if(detected==null){
+                previous=null;guide?.update(null,0,0);return
+            }
+            // Do not rotate the measured guideline towards an earlier frame.
+            val paths=detected
+            previous=paths
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
@@ -225,9 +213,11 @@ private class ExtensionView(context: Context) : View(context) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
         }
+        var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
             val prediction = CollisionGeometry.trace(cue, table, obstacles)
+            cuePrediction=prediction
             val route = prediction.primary
             paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.rgb(60,200,255)
             paint.strokeWidth = max(1.8f, 2.2f*s)
@@ -237,9 +227,14 @@ private class ExtensionView(context: Context) : View(context) {
                     segment.x2-origin[0], segment.y2-origin[1], paint)
             }
             paint.pathEffect = null
-            drawSecondary(canvas,prediction.secondary,s)
         }
-        drawSecondary(canvas,target?.secondary,s)
+        // If both branches claim the same stationary ball, the collision
+        // sequence is ambiguous without speeds. Suppress conflicting routes.
+        val shared=target?.hit!=null && target.hit==cuePrediction?.hit
+        if(!shared){
+            drawSecondary(canvas,cuePrediction?.secondary,s)
+            drawSecondary(canvas,target?.secondary,s)
+        }
         canvas.restore()
     }
 
@@ -258,14 +253,14 @@ internal data class BallDot(val x: Float,val y: Float)
 internal object CollisionGeometry {
     private val dirs=Array(16){i -> Pair(cos(i*PI/8),sin(i*PI/8))}
     private data class Candidate(val x:Int,val y:Int,val score:Float)
-    data class Prediction(val primary:BankGeometry.Route,val secondary:BankGeometry.Route?)
+    data class Prediction(val primary:BankGeometry.Route,val secondary:BankGeometry.Route?,val hit:BallDot?=null)
     private data class Cut(val route:BankGeometry.Route,val hit:BallDot?,val nx:Float=0f,val ny:Float=0f)
 
     fun scan(p:IntArray,w:Int,h:Int,table:TableGeometry):List<BallDot> {
         val s=w/1536f
         val left=(table.left-table.radius).toInt().coerceIn(0,w-1);val right=(table.right+table.radius).toInt().coerceIn(left+1,w)
         val top=(table.top-table.radius).toInt().coerceIn(0,h-1);val bottom=(table.bottom+table.radius).toInt().coerceIn(top+1,h)
-        val margin=max(3,(17*s).roundToInt())
+        val margin=max(3,(12*s).roundToInt())
         val step=max(2,(4*s).roundToInt())
         if(w<400||h<200||p.size!=w*h)return emptyList()
         fun delta(a:Int,b:Int):Int = (abs((a shr 16 and 255)-(b shr 16 and 255))+abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a and 255)-(b and 255)))/3
@@ -275,8 +270,10 @@ internal object CollisionGeometry {
             val c=p[y*w+x]
             var edges=0;var total=0;var filled=0;var quadrants=0
             for((i,o) in offsets.withIndex()){
-                val a=p[(y+o[1])*w+x+o[0]]
-                val b=p[(y+o[3])*w+x+o[2]]
+                val ai=(y+o[1])*w+x+o[0];val bi=(y+o[3])*w+x+o[2]
+                if(ai !in p.indices||bi !in p.indices)return 0f
+                val a=p[ai]
+                val b=p[bi]
                 val d=delta(a,b)
                 if(d>23){edges++;quadrants=quadrants or (1 shl (i/4))}
                 total+=min(100,d)
@@ -290,6 +287,34 @@ internal object CollisionGeometry {
             val q=score(x,y)
             if(q>=48f)candidates.add(Candidate(x,y,q))
         }
+        // Refine candidate centres using the radial edge at the known radius.
+        // Require an approximately circular boundary, not an isolated highlight.
+        fun refine(x0:Int,y0:Int):BallDot?{
+            var cx=x0.toDouble();var cy=y0.toDouble()
+            val radius=table.radius.toDouble()
+            repeat(2){
+                var sx0=0.0;var sy0=0.0;var n=0;var error=0.0
+                for((ux,uy) in dirs){
+                    var best=0;var rBest=radius
+                    for(j in -4..4){
+                        val r=radius+j*s
+                        val ax=(cx+ux*(r-2*s)).roundToInt();val ay=(cy+uy*(r-2*s)).roundToInt()
+                        val bx=(cx+ux*(r+2*s)).roundToInt();val by=(cy+uy*(r+2*s)).roundToInt()
+                        if(ax !in 0 until w||bx !in 0 until w||ay !in 0 until h||by !in 0 until h)continue
+                        val q=delta(p[ay*w+ax],p[by*w+bx])
+                        if(q>best){best=q;rBest=r}
+                    }
+                    if(best<23)continue
+                    val e=rBest-radius
+                    sx0+=ux*e;sy0+=uy*e;error+=abs(e);n++
+                }
+                if(n<10||error/n>3.1*s)return null
+                cx+=(2*sx0/n).coerceIn(-2.5*s.toDouble(),2.5*s.toDouble())
+                cy+=(2*sy0/n).coerceIn(-2.5*s.toDouble(),2.5*s.toDouble())
+            }
+            if(hypot(cx-x0,cy-y0)>5*s)return null
+            return BallDot(cx.toFloat(),cy.toFloat())
+        }
         val result=ArrayList<BallDot>()
         val sep=23*s
         for(c in candidates.sortedByDescending { it.score }){
@@ -298,7 +323,8 @@ internal object CollisionGeometry {
             for(y in c.y-step..c.y+step)for(x in c.x-step..c.x+step){
                 val q=score(x,y);if(q>bs){bs=q;bx=x;by=y}
             }
-            if(result.none{hypot(it.x-bx,it.y-by)<sep})result.add(BallDot(bx.toFloat(),by.toFloat()))
+            val refined=refine(bx,by)?:continue
+            if(result.none{hypot(it.x-refined.x,it.y-refined.y)<sep})result.add(refined)
             if(result.size>=16)break
         }
         return result
@@ -324,7 +350,7 @@ internal object CollisionGeometry {
         val second=AimLine(hit.x,hit.y,cut.nx,cut.ny)
         val others=active.filter { it!=hit }
         val secondary=cut(BankGeometry.trace(second,table),others,28*s).route
-        return Prediction(primary,secondary)
+        return Prediction(primary,secondary,hit)
     }
 
     private fun cut(route:BankGeometry.Route,balls:List<BallDot>,diameter:Float):Cut {
@@ -349,7 +375,7 @@ internal object CollisionGeometry {
                 val x=seg.x1+dx*nearest;val y=seg.y1+dy*nearest
                 out.add(seg.copy(x2=x,y2=y))
                 val nx=b.x-x;val ny=b.y-y;val norm=hypot(nx,ny)
-                if(norm>.001f)return Cut(BankGeometry.Route(out,false),b,nx/norm,ny/norm)
+                if(norm>.001f && (nx*dx+ny*dy)/norm>.08f)return Cut(BankGeometry.Route(out,false),b,nx/norm,ny/norm)
                 return Cut(BankGeometry.Route(out,false),null)
             }
             out.add(seg)
