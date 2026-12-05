@@ -76,8 +76,9 @@ class OverlayService : Service() {
             val paths = LineDetector.find(pixels, w, h)
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
-            fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy)
-            guide?.update(paths?.let { AimPaths(it.target?.let { t -> scaled(t) }, it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height)
+            fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
+            val balls = if (paths == null) emptyList() else CollisionGeometry.scan(pixels,w,h).map { BallDot(it.x*sx,it.y*sy) }
+            guide?.update(paths?.let { AimPaths(it.target?.let { t -> scaled(t) }, it.cue?.let { c -> scaled(c) }) }, bitmap.width, bitmap.height, balls)
         } catch (e: Exception) {
             guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
@@ -146,7 +147,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int)
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList())
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -154,8 +155,8 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(paths: AimPaths?, w: Int, h: Int) {
-        frame = Frame(paths, w, h)
+    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList()) {
+        frame = Frame(paths, w, h, balls)
         postInvalidate()
     }
 
@@ -167,18 +168,20 @@ private class ExtensionView(context: Context) : View(context) {
         getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
-        val target = paths.target?.let { BankGeometry.trace(it, f.w, f.h) }
+        val target = paths.target?.let { CollisionGeometry.trace(it, f.w, f.h, f.balls) }
         canvas.save()
         canvas.clipRect(f.w*.17f-origin[0], f.h*.17f-origin[1],
             f.w*.83f-origin[0], f.h*.98f-origin[1])
         paint.color = Color.rgb(255, 230, 30)
         paint.pathEffect = null
-        for (segment in target?.segments.orEmpty()) {
+        for (segment in target?.primary?.segments.orEmpty()) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
         }
         paths.cue?.let { cue ->
-            val route = BankGeometry.trace(cue, f.w, f.h)
+            val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
+            val prediction = CollisionGeometry.trace(cue, f.w, f.h, obstacles)
+            val route = prediction.primary
             paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.WHITE
             paint.strokeWidth = max(1.8f, 2.2f*s)
             paint.pathEffect = DashPathEffect(floatArrayOf(10f*s, 7f*s), 0f)
@@ -187,7 +190,123 @@ private class ExtensionView(context: Context) : View(context) {
                     segment.x2-origin[0], segment.y2-origin[1], paint)
             }
             paint.pathEffect = null
+            drawSecondary(canvas,prediction.secondary,s)
         }
+        drawSecondary(canvas,target?.secondary,s)
         canvas.restore()
+    }
+
+    private fun drawSecondary(canvas: Canvas, route: BankGeometry.Route?, s: Float) {
+        if(route==null)return
+        paint.color=Color.rgb(70,240,255)
+        paint.strokeWidth=max(1.8f,2.2f*s)
+        paint.pathEffect=null
+        for(segment in route.segments)canvas.drawLine(segment.x1-origin[0],segment.y1-origin[1],segment.x2-origin[0],segment.y2-origin[1],paint)
+    }
+}
+
+internal data class BallDot(val x: Float,val y: Float)
+
+/** Lightweight circular-edge detector; no dependence on cloth hue. */
+internal object CollisionGeometry {
+    private val dirs=Array(16){i -> Pair(cos(i*PI/8),sin(i*PI/8))}
+    private data class Candidate(val x:Int,val y:Int,val score:Float)
+    data class Prediction(val primary:BankGeometry.Route,val secondary:BankGeometry.Route?)
+    private data class Cut(val route:BankGeometry.Route,val hit:BallDot?,val nx:Float=0f,val ny:Float=0f)
+
+    fun scan(p:IntArray,w:Int,h:Int):List<BallDot> {
+        val s=w/1536f
+        val left=(w*.196f).toInt();val right=(w*.804f).toInt()
+        val top=(h*.237f).toInt();val bottom=(h*.912f).toInt()
+        val margin=max(3,(19*s).roundToInt())
+        val step=max(2,(4*s).roundToInt())
+        if(w<400||h<200||p.size!=w*h)return emptyList()
+        fun delta(a:Int,b:Int):Int = (abs((a shr 16 and 255)-(b shr 16 and 255))+abs((a shr 8 and 255)-(b shr 8 and 255))+abs((a and 255)-(b and 255)))/3
+        val offsets=dirs.map { (ux,uy) -> intArrayOf((ux*10*s).roundToInt(),(uy*10*s).roundToInt(),(ux*17*s).roundToInt(),(uy*17*s).roundToInt()) }
+        fun score(x:Int,y:Int):Float {
+            if(x<left+margin||x>=right-margin||y<top+margin||y>=bottom-margin)return 0f
+            val c=p[y*w+x]
+            var edges=0;var total=0;var filled=0;var quadrants=0
+            for((i,o) in offsets.withIndex()){
+                val a=p[(y+o[1])*w+x+o[0]]
+                val b=p[(y+o[3])*w+x+o[2]]
+                val d=delta(a,b)
+                if(d>23){edges++;quadrants=quadrants or (1 shl (i/4))}
+                total+=min(100,d)
+                if(delta(c,b)>19)filled++
+            }
+            if(edges<10||quadrants!=15||filled<9)return 0f
+            return total/16f+edges*1.6f+filled*.6f
+        }
+        val candidates=ArrayList<Candidate>()
+        for(y in top+margin until bottom-margin step step)for(x in left+margin until right-margin step step){
+            val q=score(x,y)
+            if(q>=48f)candidates.add(Candidate(x,y,q))
+        }
+        val result=ArrayList<BallDot>()
+        val sep=23*s
+        for(c in candidates.sortedByDescending { it.score }){
+            if(result.any { hypot(it.x-c.x,it.y-c.y)<sep })continue
+            var bx=c.x;var by=c.y;var bs=c.score
+            for(y in c.y-step..c.y+step)for(x in c.x-step..c.x+step){
+                val q=score(x,y);if(q>bs){bs=q;bx=x;by=y}
+            }
+            if(result.none{hypot(it.x-bx,it.y-by)<sep})result.add(BallDot(bx.toFloat(),by.toFloat()))
+            if(result.size>=16)break
+        }
+        return result
+    }
+
+    fun trace(line:AimLine,w:Int,h:Int,balls:List<BallDot>):Prediction {
+        val s=w/1536f
+        val active=balls.filter { hypot(it.x-line.centerX,it.y-line.centerY)>19*s }
+        val from=line.copy(x=line.centerX,y=line.centerY)
+        val cut=cut(BankGeometry.trace(from,w,h),active,28*s)
+        // Keep the original visual start when it lies before the first event.
+        val segs=cut.route.segments.toMutableList()
+        if(segs.isNotEmpty()){
+            val first=segs[0];val dx=first.x2-first.x1;val dy=first.y2-first.y1
+            val len=hypot(dx,dy)
+            if(len>0.01f){
+                val d=((line.x-first.x1)*dx+(line.y-first.y1)*dy)/len
+                if(d>0f&&d<len-3*s)segs[0]=first.copy(x1=first.x1+dx*d/len,y1=first.y1+dy*d/len)
+            }
+        }
+        val primary=cut.route.copy(segments=segs)
+        val hit=cut.hit?:return Prediction(primary,null)
+        val second=AimLine(hit.x,hit.y,cut.nx,cut.ny)
+        val others=active.filter { it!=hit }
+        val secondary=cut(BankGeometry.trace(second,w,h),others,28*s).route
+        return Prediction(primary,secondary)
+    }
+
+    private fun cut(route:BankGeometry.Route,balls:List<BallDot>,diameter:Float):Cut {
+        val out=ArrayList<BankGeometry.Segment>()
+        for(seg in route.segments){
+            val vx=seg.x2-seg.x1;val vy=seg.y2-seg.y1
+            val len=hypot(vx,vy)
+            if(len<.001f)continue
+            val dx=vx/len;val dy=vy/len
+            var nearest=len;var hit:BallDot?=null
+            for(b in balls){
+                val bx=b.x-seg.x1;val by=b.y-seg.y1
+                val along=bx*dx+by*dy;val cross=bx*dy-by*dx
+                if(along<=diameter*.12f||abs(cross)>=diameter)continue
+                val entry=along-sqrt(max(0f,diameter*diameter-cross*cross))
+                if(entry< -diameter*.20f)continue
+                val d=max(0f,entry)
+                if(d<nearest){nearest=d;hit=b}
+            }
+            val b=hit
+            if(b!=null){
+                val x=seg.x1+dx*nearest;val y=seg.y1+dy*nearest
+                out.add(seg.copy(x2=x,y2=y))
+                val nx=b.x-x;val ny=b.y-y;val norm=hypot(nx,ny)
+                if(norm>.001f)return Cut(BankGeometry.Route(out,false),b,nx/norm,ny/norm)
+                return Cut(BankGeometry.Route(out,false),null)
+            }
+            out.add(seg)
+        }
+        return Cut(route,null)
     }
 }
