@@ -99,34 +99,63 @@ internal object LineDetector {
             val b0=min(at(light,x+dy*3*s,y-dx*3*s),at(light,x+dy*4*s,y-dx*4*s))
             return m-max(a,b0)>35
         }
-        // Identify the long guide pointing back to the white ball BEFORE
-        // considering either outgoing branch. Never extend that incoming ray.
-        var incomingAngle=0.0
-        var incomingScore=0.0
-        var incomingHits=0
-        for(k in 0 until 720) {
-            val a=k*PI/360;val ux=cos(a);val uy=sin(a)
-            var hits=0;var near=0;var far=0
-            for(j in 0..49) {
-                val d=(18+j*4)*s
-                if(contrast(gx+ux*d,gy+uy*d,ux,uy)){
-                    hits++
-                    if(j<9)near++
-                    if(j>=16)far++
-                }
+        // Identify the actual white ball, then validate its connecting guide.
+        // A close shot can have a shorter incoming guide than the target guide.
+        val stride=w+1
+        val integral=IntArray(stride*(h+1))
+        for(y in t until b){
+            var row=0
+            for(x in l until r){
+                val c=p[y*w+x]
+                val rr=c shr 16 and 255;val gg=c shr 8 and 255;val bb=c and 255
+                if(rr>155 && gg>145 && bb>105 && rr-bb<100 && abs(rr-gg)<55)row++
+                val i=(y+1)*stride+x+1
+                integral[i]=integral[i-stride]+row
             }
-            if(near<3 || hits<6)continue
-            val score=hits+far*.8+near*.4
-            if(score>incomingScore){incomingScore=score;incomingAngle=a;incomingHits=hits}
         }
-        if(incomingHits<6)return null
+        val cr=max(4,(8*s).roundToInt())
+        val step=max(2,(3*s).roundToInt())
+        fun whiteness(x:Int,y:Int):Double {
+            val x0=x-cr;val x1=x+cr+1;val y0=y-cr;val y1=y+cr+1
+            if(x0<l||x1>r||y0<t||y1>b)return 0.0
+            return (integral[y1*stride+x1]-integral[y0*stride+x1]-
+                integral[y1*stride+x0]+integral[y0*stride+x0]).toDouble()/((2*cr+1)*(2*cr+1))
+        }
+        fun nearContrast(x:Double,y:Double,ux:Double,uy:Double):Boolean {
+            for(q in -1..1)if(contrast(x-uy*q*s,y+ux*q*s,ux,uy))return true
+            return false
+        }
+        var incomingAngle=0.0;var incomingScore=0.0;var incomingHits=0
+        for(y in t+cr until b-cr step step)for(x in l+cr until r-cr step step){
+            val white=whiteness(x,y)
+            if(white<.56)continue
+            val dist=hypot((x-gx).toDouble(),(y-gy).toDouble())
+            if(dist<29*s)continue
+            val ux=(x-gx)/dist;val uy=(y-gy)/dist
+            var d=17*s;var hits=0;var total=0
+            while(d<dist-10*s){
+                if(nearContrast(gx+ux*d,gy+uy*d,ux,uy))hits++
+                total++;d+=4*s
+            }
+            if(total<2||hits.toDouble()/total<.5)continue
+            val score=2.0*hits/total+white+min(total,12)*.025
+            if(score>incomingScore){
+                incomingScore=score;incomingAngle=atan2(uy,ux);incomingHits=hits
+            }
+        }
+        if(incomingHits<2)return null
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
+        val railLeft=w*.196+14*s;val railRight=w*.804-14*s
+        val railTop=h*.237+14*s;val railBottom=h*.912-14*s
+        val atRail=(gx-railLeft<4*s && inX<0)||(railRight-gx<4*s && inX>0)||
+            (gy-railTop<4*s && inY<0)||(railBottom-gy<4*s && inY>0)
         val scores=DoubleArray(720){-100.0}
         var best=-100.0;var bestAngle=0
         for(k in scores.indices){
             val a=k*PI/360;val dx=cos(a);val dy=sin(a)
             if(dx*inX+dy*inY<-.02)continue
             val cx=gx+dx*28*s;val cy=gy+dy*28*s
+            if(cx<railLeft-3*s||cx>railRight+3*s||cy<railTop-3*s||cy>railBottom+3*s)continue
             var disk=0;var total=0
             for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
                 val i=index(cx+xx*s,cy+yy*s);if(i<0)continue
@@ -200,11 +229,16 @@ internal object LineDetector {
                 if(ux*ix+uy*iy<-.025)continue
                 for(rad in 27..31 step 2){
                     val x=gx+ux*rad*s;val y=gy+uy*rad*s
+                    if(x<railLeft-3*s||x>railRight+3*s||y<railTop-3*s||y>railBottom+3*s)continue
                     val q=edge(x,y)
                     if(q>bestCircle){bestCircle=q;cx=x;cy=y}
                 }
             }
-            if(bestCircle<29)return visibleCue?.let { AimPaths(null,it) }
+            if(bestCircle<29){
+                // No object ball: the ring itself marks a direct cushion hit.
+                if(atRail)return AimPaths(null,AimLine((gx-inX*2*s).toFloat(),(gy-inY*2*s).toFloat(),inX.toFloat(),inY.toFloat()))
+                return null
+            }
             val norm=hypot(cx-gx,cy-gy)
             if(norm<1)return visibleCue?.let { AimPaths(null,it) }
             val tx=(cx-gx)/norm;val ty=(cy-gy)/norm
@@ -214,7 +248,7 @@ internal object LineDetector {
             val speed=hypot(ux,uy)
             // No cue path for a nearly straight collision.
             val cue=if(speed>.15) AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat()) else null
-            return AimPaths(target,cue ?: visibleCue)
+            return AimPaths(target,cue)
         }
         // Average neighbouring equal scores to reduce pixel-grid jitter.
         var aa=0.0;var weight=0.0
