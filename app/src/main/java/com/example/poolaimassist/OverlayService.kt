@@ -165,11 +165,11 @@ private class ExtensionView(context: Context) : View(context) {
         if (f.w == 0 || f.h == 0) return
         getLocationOnScreen(origin)
         val s = f.w / 1536f
-        paint.strokeWidth = max(1.5f, 2.0f * s)
+        paint.strokeWidth = max(2.0f, 2.6f * s)
         val segments = BankGeometry.trace(line, f.w, f.h)
         canvas.save()
-        canvas.clipRect(f.w*.195f-origin[0], f.h*.237f-origin[1],
-            f.w*.805f-origin[0], f.h*.912f-origin[1])
+        canvas.clipRect(f.w*.17f-origin[0], f.h*.17f-origin[1],
+            f.w*.83f-origin[0], f.h*.98f-origin[1])
         for (segment in segments) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
