@@ -110,7 +110,13 @@ class OverlayService : Service() {
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
-            val balls = ballCache.map { BallDot(it.x*sx,it.y*sy) }
+            // A real stationary ball cannot overlap the cue-ball contact disk.
+            // Also exclude the cue ball at its pre-shot position: it will move.
+            val minContactDistance=2*bounds.radius-3f*w/1536f
+            val balls = ballCache.filter { b ->
+                (!paths.ghostX.isFinite() || hypot(b.x-paths.ghostX,b.y-paths.ghostY)>=minContactDistance) &&
+                (!paths.whiteX.isFinite() || hypot(b.x-paths.whiteX,b.y-paths.whiteY)>bounds.radius*1.25f)
+            }.map { BallDot(it.x*sx,it.y*sy) }
             guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy))
         } catch (e: Exception) {
