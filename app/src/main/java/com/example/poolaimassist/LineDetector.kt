@@ -255,28 +255,62 @@ internal object LineDetector {
         for(d in -5..5){val k=(bestAngle+d+720)%720;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
         val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/360
         val dx=cos(angle);val dy=sin(angle)
-        // Fit only the exposed part of the thin guide, excluding the ball and contact ring.
-        var n=0;var st=0.0;var su=0.0;var stt=0.0;var stu=0.0;var last=42*s
-        for(j in 0..32){
-            val d=(44+j*2)*s
+        // Measure the actual white guide's centre at successive cross-sections.
+        // Fit a line through those pixels rather than forcing it through the
+        // rounded contact-ring centre, which can bias the extrapolated angle.
+        data class Sample(val t:Double,val u:Double)
+        val samples=ArrayList<Sample>()
+        var gap=0
+        for(j in 0..43){
+            val d=(42+j*1.5)*s
             val x=gx+dx*d;val y=gy+dy*d
-            if(!nearContrast(x,y,dx,dy))continue
-            var cross=0.0;var nc=0
-            for(q in -3..3) {val off=q*s; if(contrast(x-dy*off,y+dx*off,dx,dy)){cross+=off;nc++}}
-            if(nc==0)continue
-            cross/=nc
-            n++;st+=d;su+=cross;stt+=d*d;stu+=d*cross;last=d
+            var sum=0.0;var mass=0.0
+            for(q in -12..12){
+                val u=q*.5*s
+                val px=x-dy*u;val py=y+dx*u
+                if(!contrast(px,py,dx,dy))continue
+                val value=max(1,at(light,px,py)-115).toDouble()
+                val weight=value/(1+.025*q*q)
+                sum+=u*weight;mass+=weight
+            }
+            if(mass==0.0){
+                gap++
+                if(samples.size>=4&&gap>=3)break
+                if(samples.isEmpty()&&gap>=7)break
+                continue
+            }
+            gap=0
+            samples.add(Sample(d,sum/mass))
         }
-        val denom=n*stt-st*st
-        val slope=if(n>=6 && denom>0 && denom/n/n>20*s*s) ((n*stu-st*su)/denom).coerceIn(-.035,.035) else 0.0
-        val intercept=if(n>=6 && denom>0)(su-slope*st)/n else 0.0
-        val cross=intercept+slope*last
+        fun regress(points:List<Sample>):Pair<Double,Double>?{
+            if(points.size<4)return null
+            val mt=points.map{it.t}.average();val mu=points.map{it.u}.average()
+            val variance=points.sumOf{(it.t-mt)*(it.t-mt)}
+            if(variance<25*s*s)return null
+            val slope=points.sumOf{(it.t-mt)*(it.u-mu)}/variance
+            if(abs(slope)>.25)return null
+            return Pair(mu-slope*mt,slope)
+        }
+        var fit=regress(samples)
+        if(fit!=null){
+            val initial=fit
+            val clean=samples.filter{abs(it.u-initial.first-initial.second*it.t)<1.25*s}
+            fit=regress(clean)
+        }
+        val intercept=fit?.first ?: 0.0
+        val slope=fit?.second ?: 0.0
         val vx=dx-dy*slope;val vy=dy+dx*slope;val norm=hypot(vx,vy)
         val tx=vx/norm;val ty=vy/norm
-        // Start no further than the object's front edge; near a rail the
-        // game can draw its short guide beyond the cushion.
-        val reach=min(last,41*s)
-        val target=AimLine((gx+dx*reach-dy*(intercept+slope*reach)).toFloat(),(gy+dy*reach+dx*(intercept+slope*reach)).toFloat(),tx.toFloat(),ty.toFloat(),(gx+dx*28*s).toFloat(),(gy+dy*28*s).toFloat())
+        // Physical ray and displayed ray must be collinear. Project the
+        // estimated object-ball centre onto the measured guideline.
+        val baseX=gx-dy*intercept;val baseY=gy+dx*intercept
+        val objX=gx+dx*28*s;val objY=gy+dy*28*s
+        val along=(objX-baseX)*tx+(objY-baseY)*ty
+        val cx=baseX+tx*along;val cy=baseY+ty*along
+        val last=if(fit!=null)samples.last().t else 42*s
+        val reach=max(0.0,(last-28*s)*norm)
+        val target=AimLine((cx+tx*reach).toFloat(),(cy+ty*reach).toFloat(),
+            tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
 
         // Locate the visible short cue-ball exit near the contact ring.
         // A neutral centre-ball collision has an approximately tangent exit.
@@ -361,7 +395,7 @@ internal object BankGeometry {
             val sideMouth=hitY && abs(ex-(left+right)/2)<20*s
             if(!pocketDist.isFinite() && (cornerMouth||sideMouth))pocketDist=dist
             val end=if(pocketDist.isFinite())pocketDist else dist
-            val startGap=if(step==0)min(end,2*s)else 0f
+            val startGap=0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
             if(pocketDist.isFinite())return Route(result,true)
             if(hitX) dx=-dx
