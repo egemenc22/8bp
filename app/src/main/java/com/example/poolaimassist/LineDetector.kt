@@ -7,7 +7,7 @@ internal data class AimPaths(val target: AimLine?, val cue: AimLine?)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
-    fun find(p: IntArray, w: Int, h: Int, table: TableGeometry): AimPaths? {
+    fun find(p: IntArray, w: Int, h: Int, table: TableGeometry, balls:List<BallDot> = emptyList()): AimPaths? {
         if (w < 400 || w < h || p.size != w*h) return null
         val s=w/1536.0
         val l=(table.left-table.radius).toInt().coerceIn(0,w-1); val r=(table.right+table.radius).toInt().coerceIn(l+1,w)
@@ -126,6 +126,7 @@ internal object LineDetector {
             return false
         }
         var incomingAngle=0.0;var incomingScore=0.0;var incomingHits=0
+        var whiteX=0.0;var whiteY=0.0
         for(y in t+cr until b-cr step step)for(x in l+cr until r-cr step step){
             val white=whiteness(x,y)
             if(white<.56)continue
@@ -137,178 +138,127 @@ internal object LineDetector {
                 if(nearContrast(gx+ux*d,gy+uy*d,ux,uy))hits++
                 total++;d+=4*s
             }
-            if(total<2||hits.toDouble()/total<.5)continue
+            if(total<1||hits.toDouble()/total<.5)continue
             val score=2.0*hits/total+white+min(total,12)*.025
             if(score>incomingScore){
-                incomingScore=score;incomingAngle=atan2(uy,ux);incomingHits=hits
+                incomingScore=score;incomingAngle=atan2(uy,ux);incomingHits=hits;whiteX=x.toDouble();whiteY=y.toDouble()
             }
         }
-        if(incomingHits<2 || incomingScore<1.8)return null
+        if(incomingHits<1 || incomingScore<1.8)return null
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
         val railLeft=table.left.toDouble();val railRight=table.right.toDouble()
         val railTop=table.top.toDouble();val railBottom=table.bottom.toDouble()
         val atRail=(gx-railLeft<4*s && inX<0)||(railRight-gx<4*s && inX>0)||
             (gy-railTop<4*s && inY<0)||(railBottom-gy<4*s && inY>0)
-        val scores=DoubleArray(720){-100.0}
-        var best=-100.0;var bestAngle=0
-        for(k in scores.indices){
-            val a=k*PI/360;val dx=cos(a);val dy=sin(a)
-            if(dx*inX+dy*inY<-.02)continue
-            val cx=gx+dx*28*s;val cy=gy+dy*28*s
-            if(cx<railLeft-3*s||cx>railRight+3*s||cy<railTop-3*s||cy>railBottom+3*s)continue
-            var disk=0;var total=0
-            for(yy in -12..12 step 2) for(xx in -12..12 step 2) if(xx*xx+yy*yy<=144){
-                val i=index(cx+xx*s,cy+yy*s);if(i<0)continue
-                total++;if(cloth[i].toInt()==0)disk++
-            }
-            if(total<30 || disk.toDouble()/total<.78)continue
-            var sides=0;var nside=0
-            for(q in intArrayOf(-18,-16,16,18)) for(z in -6..6 step 3) {
-                val i=index(cx-dy*q*s+dx*z*s,cy+dx*q*s+dy*z*s)
-                if(i<0)continue
-                nside++;if(cloth[i].toInt()==1)sides++
-            }
-            if(nside==0 || sides.toDouble()/nside<.30)continue
-            var score=0.0;var hits=0
-            for(j in 0 until 50){
-                val d=(31+j*1.5)*s
-                if(contrast(gx+dx*d,gy+dy*d,dx,dy)){hits++;score+=if(d<43*s)1.3 else .9}
-            }
-            if(hits<3)continue
-            score+=20.0*disk/total+8.0*sides/nside
-            scores[k]=score
-            if(score>best){best=score;bestAngle=k}
+        // Anchor to the actual object ball whenever its centre is verified.
+        // The contact ring belongs to the moving cue ball, not the object ball.
+        val diameter=2.0*table.radius
+        val objectBall=balls.filter{ball ->
+            val vx=ball.x-gx;val vy=ball.y-gy
+            val dist=hypot(vx.toDouble(),vy.toDouble())
+            abs(dist-diameter)<5*s && vx*inX+vy*inY>=-s &&
+                hypot(ball.x-whiteX,ball.y-whiteY)>diameter*.7
+        }.minByOrNull{abs(hypot((it.x-gx).toDouble(),(it.y-gy).toDouble())-diameter)}
+        if(atRail && objectBall==null){
+            // Reflect the incoming direction, not a tangent to a fictitious ball.
+            return AimPaths(null,AimLine((gx-inX*3*s).toFloat(),(gy-inY*3*s).toFloat(),
+                inX.toFloat(),inY.toFloat()))
         }
-        if(best<0) {
-            // For a very short or absent object guide, use the contact-ring and
-            // adjacent ball centres, but only if the incoming guideline is visible.
-            // Independently read the short outgoing cue guide. This works even
-            // when the object-ball guide is only a point or hidden by a ball.
-            var visibleCue: AimLine?=null
-            var cueEvidence=0.0
-            for(k in 0 until 720) {
-                val a=k*PI/360;val ux=cos(a);val uy=sin(a)
-                val relation=cos(a-incomingAngle)
-                if(relation>.10)continue
-                var hits=0;var near=0;var end=15*s
-                for(j in 0..22) {
-                    val d=(16+j*1.6)*s
-                    if(contrast(gx+ux*d,gy+uy*d,ux,uy)){
-                        hits++;end=d;if(j<8)near++
-                    }
-                }
-                if(hits<3||near<1)continue
-                val evidence=hits+near*.6
-                if(evidence>cueEvidence){
-                    cueEvidence=evidence
-                    visibleCue=AimLine(gx.toFloat(),gy.toFloat(),ux.toFloat(),uy.toFloat())
-                }
+
+        // If the ball scan missed an object, locate the circular boundary
+        // around the ring. Use a fixed diameter, reject weak edge evidence.
+        fun circleEvidence(x:Double,y:Double):Double {
+            var sum=0.0;var good=0;var valid=0
+            for(k in 0 until 24){
+                val a=k*PI/12;val ux=cos(a);val uy=sin(a)
+                val i=index(x+ux*10*s,y+uy*10*s)
+                val j=index(x+ux*17*s,y+uy*17*s)
+                if(i<0||j<0)continue
+                val c=p[i];val q=p[j]
+                val dr=abs((c shr 16 and 255)-(q shr 16 and 255))
+                val dg=abs((c shr 8 and 255)-(q shr 8 and 255))
+                val db=abs((c and 255)-(q and 255))
+                val d=(dr+dg+db)/3.0
+                sum+=min(d,100.0);valid++
+                if(d>22)good++
             }
-            val ix=-cos(incomingAngle);val iy=-sin(incomingAngle)
-            var bestCircle=0.0;var cx=0.0;var cy=0.0
-            fun edge(x:Double,y:Double):Double {
-                var total=0;var strong=0;var value=0.0
-                for(k in 0 until 24){
-                    val a=k*2*PI/24;val ux=cos(a);val uy=sin(a)
-                    val i=index(x+ux*11*s,y+uy*11*s)
-                    val j=index(x+ux*17*s,y+uy*17*s)
-                    if(i<0||j<0)continue
-                    val c=p[i];val q=p[j]
-                    val dr=(c shr 16 and 255)-(q shr 16 and 255)
-                    val dg=(c shr 8 and 255)-(q shr 8 and 255)
-                    val db=(c and 255)-(q and 255)
-                    val d=sqrt((dr*dr+dg*dg+db*db).toDouble())
-                    total++;if(d>30)strong++
-                    value+=min(d,100.0)
-                }
-                if(total<12||strong<total*.42)return 0.0
-                return value/total
-            }
-            for(k in 0 until 180) {
+            return if(valid>=16&&good>=valid*.55)sum/valid else 0.0
+        }
+        var objX=objectBall?.x?.toDouble()?:0.0
+        var objY=objectBall?.y?.toDouble()?:0.0
+        if(objectBall==null){
+            var best=0.0
+            for(k in 0 until 180){
                 val a=k*PI/90;val ux=cos(a);val uy=sin(a)
-                if(ux*ix+uy*iy<-.025)continue
-                for(rad in 27..31 step 2){
-                    val x=gx+ux*rad*s;val y=gy+uy*rad*s
-                    if(x<railLeft-3*s||x>railRight+3*s||y<railTop-3*s||y>railBottom+3*s)continue
-                    val q=edge(x,y)
-                    if(q>bestCircle){bestCircle=q;cx=x;cy=y}
+                if(ux*inX+uy*inY<-.02)continue
+                val x=gx+ux*diameter;val y=gy+uy*diameter
+                if(x<railLeft-2*s||x>railRight+2*s||y<railTop-2*s||y>railBottom+2*s)continue
+                val q=circleEvidence(x,y)
+                if(q>best){best=q;objX=x;objY=y}
+            }
+            if(best<27)return null
+        }
+        val normal=atan2(objY-gy,objX-gx)
+        // Look for the visible, dark-bordered white branch FROM the object
+        // centre. The contact normal is a prior, not the measured guide.
+        data class Sample(val t:Double,val u:Double)
+        fun readRay(angle:Double):List<Sample>{
+            val ux=cos(angle);val uy=sin(angle)
+            val points=ArrayList<Sample>()
+            var gap=0
+            for(j in 0..49){
+                val d=(12+j*1.5)*s
+                val x=objX+ux*d;val y=objY+uy*d
+                var sum=0.0;var mass=0.0
+                for(q in -6..6){
+                    val off=q*.5*s
+                    val px=x-uy*off;val py=y+ux*off
+                    if(!contrast(px,py,ux,uy))continue
+                    val weight=max(1,at(light,px,py)-115).toDouble()
+                    sum+=off*weight;mass+=weight
+                }
+                if(mass<=0.0){
+                    gap++
+                    if(points.isNotEmpty()&&gap>=3)break
+                    if(points.isEmpty()&&gap>=5)break
+                }else{
+                    gap=0;points.add(Sample(d,sum/mass))
                 }
             }
-            if(bestCircle<29){
-                // No object ball: the ring itself marks a direct cushion hit.
-                if(atRail)return AimPaths(null,AimLine((gx-inX*2*s).toFloat(),(gy-inY*2*s).toFloat(),inX.toFloat(),inY.toFloat()))
-                return null
-            }
-            val norm=hypot(cx-gx,cy-gy)
-            if(norm<1)return visibleCue?.let { AimPaths(null,it) }
-            val tx=(cx-gx)/norm;val ty=(cy-gy)/norm
-            val target=AimLine((cx+tx*15*s).toFloat(),(cy+ty*15*s).toFloat(),tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
-            val dot=ix*tx+iy*ty
-            val ux=ix-dot*tx;val uy=iy-dot*ty
-            val speed=hypot(ux,uy)
-            // No cue path for a nearly straight collision.
-            val cue=if(speed>.15) AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat()) else null
-            return AimPaths(target,cue)
+            return points
         }
-        // Average neighbouring equal scores to reduce pixel-grid jitter.
-        var aa=0.0;var weight=0.0
-        for(d in -5..5){val k=(bestAngle+d+720)%720;val v=scores[k];if(v>=best-1.5){val q=1+v-(best-1.5);aa+=d*q;weight+=q}}
-        val angle=(bestAngle+if(weight>0)aa/weight else 0.0)*PI/360
-        val dx=cos(angle);val dy=sin(angle)
-        // Measure the actual white guide's centre at successive cross-sections.
-        // Fit a line through those pixels rather than forcing it through the
-        // rounded contact-ring centre, which can bias the extrapolated angle.
-        data class Sample(val t:Double,val u:Double)
-        val samples=ArrayList<Sample>()
-        var gap=0
-        for(j in 0..43){
-            val d=(42+j*1.5)*s
-            val x=gx+dx*d;val y=gy+dy*d
-            var sum=0.0;var mass=0.0
-            for(q in -12..12){
-                val u=q*.5*s
-                val px=x-dy*u;val py=y+dx*u
-                if(!contrast(px,py,dx,dy))continue
-                val value=max(1,at(light,px,py)-115).toDouble()
-                val weight=value/(1+.025*q*q)
-                sum+=u*weight;mass+=weight
-            }
-            if(mass==0.0){
-                gap++
-                if(samples.size>=4&&gap>=3)break
-                if(samples.isEmpty()&&gap>=7)break
-                continue
-            }
-            gap=0
-            samples.add(Sample(d,sum/mass))
+        var angle=normal;var evidence=0.0;var samples:List<Sample> = emptyList()
+        for(k in -60..60){
+            val a=normal+k*PI/360
+            val points=readRay(a)
+            if(points.size<4)continue
+            val span=points.last().t-points.first().t
+            val score=points.size+span/s*.25-abs(k)*.025
+            if(score>evidence){evidence=score;angle=a;samples=points}
         }
         fun regress(points:List<Sample>):Pair<Double,Double>?{
             if(points.size<4)return null
             val mt=points.map{it.t}.average();val mu=points.map{it.u}.average()
             val variance=points.sumOf{(it.t-mt)*(it.t-mt)}
-            if(variance<25*s*s)return null
+            if(variance<20*s*s)return null
             val slope=points.sumOf{(it.t-mt)*(it.u-mu)}/variance
-            if(abs(slope)>.25)return null
+            if(abs(slope)>.35)return null
             return Pair(mu-slope*mt,slope)
         }
         var fit=regress(samples)
         if(fit!=null){
             val initial=fit
-            val clean=samples.filter{abs(it.u-initial.first-initial.second*it.t)<1.25*s}
-            fit=regress(clean)
+            fit=regress(samples.filter{abs(it.u-initial.first-initial.second*it.t)<1.2*s})
         }
-        val intercept=fit?.first ?: 0.0
-        val slope=fit?.second ?: 0.0
-        val vx=dx-dy*slope;val vy=dy+dx*slope;val norm=hypot(vx,vy)
-        val tx=vx/norm;val ty=vy/norm
-        // Physical ray and displayed ray must be collinear. Project the
-        // estimated object-ball centre onto the measured guideline.
-        val baseX=gx-dy*intercept;val baseY=gy+dx*intercept
-        val objX=gx+dx*28*s;val objY=gy+dy*28*s
+        val dx=cos(angle);val dy=sin(angle)
+        val slope=fit?.second?:0.0
+        val norm=hypot(dx-dy*slope,dy+dx*slope)
+        val tx=(dx-dy*slope)/norm;val ty=(dy+dx*slope)/norm
+        val offset=fit?.first?:0.0
+        val baseX=objX-dy*offset;val baseY=objY+dx*offset
         val along=(objX-baseX)*tx+(objY-baseY)*ty
         val cx=baseX+tx*along;val cy=baseY+ty*along
-        val last=if(fit!=null)samples.last().t else 42*s
-        val reach=max(0.0,(last-28*s)*norm)
+        val reach=if(samples.isEmpty())table.radius.toDouble() else max(table.radius.toDouble(),samples.last().t*norm)
         val target=AimLine((cx+tx*reach).toFloat(),(cy+ty*reach).toFloat(),
             tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
 
