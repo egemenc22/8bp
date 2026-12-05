@@ -19,14 +19,14 @@ import android.view.WindowManager
 class CaptureEngine(
     private val context: Context,
     private val mediaProjection: MediaProjection,
-    private val intervalMs: Long = 200L, // ~5 fps
+    private val intervalMs: Long = 50L, // up to 20 fps
     private val onFrame: (Bitmap) -> Unit
 ) {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private val thread = HandlerThread("CaptureEngineThread").apply { start() }
     private val handler = Handler(thread.looper)
-    private var running = false
+    @Volatile private var running = false
 
     private val width: Int
     private val height: Int
@@ -58,12 +58,14 @@ class CaptureEngine(
         scheduleNextGrab()
     }
 
-    private fun scheduleNextGrab() {
+    private fun scheduleNextGrab(delay: Long = intervalMs) {
         if (!running) return
         handler.postDelayed({
+            val started = android.os.SystemClock.elapsedRealtime()
             grabFrame()
-            scheduleNextGrab()
-        }, intervalMs)
+            val spent = android.os.SystemClock.elapsedRealtime() - started
+            scheduleNextGrab((intervalMs - spent).coerceAtLeast(5L))
+        }, delay)
     }
 
     private fun grabFrame() {
@@ -86,6 +88,7 @@ class CaptureEngine(
             )
             bitmap.copyPixelsFromBuffer(buffer)
             val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
+            if (cropped !== bitmap) bitmap.recycle()
             onFrame(cropped)
         } catch (e: Exception) {
             // Swallow transient capture errors (e.g. during rotation) - next frame will retry.
