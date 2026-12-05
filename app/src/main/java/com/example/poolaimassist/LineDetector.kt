@@ -160,7 +160,7 @@ internal object LineDetector {
                 val evidence=hits+near*.6
                 if(evidence>cueEvidence){
                     cueEvidence=evidence
-                    visibleCue=AimLine((gx+ux*end).toFloat(),(gy+uy*end).toFloat(),ux.toFloat(),uy.toFloat())
+                    visibleCue=AimLine(gx.toFloat(),gy.toFloat(),ux.toFloat(),uy.toFloat())
                 }
             }
             val ix=-cos(incomingAngle);val iy=-sin(incomingAngle)
