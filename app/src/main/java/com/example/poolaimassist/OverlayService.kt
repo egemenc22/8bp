@@ -364,6 +364,13 @@ internal object CollisionGeometry {
             if(result.none{hypot(it.x-refined.x,it.y-refined.y)<sep})result.add(refined)
             if(result.size>=16)break
         }
+        // In dark felt, the ordinary RGB edge detector can miss the black ball.
+        // Prefer the locally validated dark-ball centre over overlapping candidates.
+        DarkBallGeometry.find(p,w,h,table)?.let { black ->
+            result.removeAll{hypot(it.x-black.x,it.y-black.y)<19*s}
+            if(result.size>=16)result.removeAt(result.lastIndex)
+            result.add(black)
+        }
         return result
     }
 
