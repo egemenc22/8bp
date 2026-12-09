@@ -63,4 +63,17 @@ class GeometryRegressionTest {
         assertEquals(2,prediction.primary.segments.size)
         close(100f,prediction.primary.segments.first().y2)
     }
+
+    @Test fun centralPocketHasHigherGeometricConfidence(){
+        assertTrue(PocketConfidence.central(0f,200f,1f,0))
+        assertFalse(PocketConfidence.central(18f,200f,1f,0))
+        assertFalse(PocketConfidence.central(0f,200f,1f,1))
+        assertFalse(PocketConfidence.central(9f,1000f,1f,0))
+    }
+    @Test fun sidePocketEdgeIsFlaggedRatherThanPromised(){
+        val t=table.copy(pockets=listOf(500f to 78f))
+        val r=BankGeometry.trace(AimLine(514f,300f,0f,-1f),t)
+        assertTrue(r.pocket)
+        assertTrue(r.marginalPocket)
+    }
 }
