@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import kotlin.math.*
 import org.opencv.android.OpenCVLoader
+import org.opencv.core.Core
 import org.opencv.core.Mat
 import org.opencv.core.CvType
 import org.opencv.core.Size
@@ -507,20 +508,25 @@ internal object CueOnlyDetector {
                 val x=ball.x+ux*d;val y=ball.y+uy*d
                 val c=pix(x,y)?:break
                 var leftEdge=0.0;var rightEdge=0.0
+                var leftWidth=0;var rightWidth=0
                 for(k in 2..7){
                     val d0=k*s;val d1=(k+2)*s
                     val la=pix(x-uy*d0,y+ux*d0);val lb=pix(x-uy*d1,y+ux*d1)
                     val ra=pix(x+uy*d0,y-ux*d0);val rb=pix(x+uy*d1,y-ux*d1)
-                    if(la!=null&&lb!=null)leftEdge=max(leftEdge,delta(la,lb))
-                    if(ra!=null&&rb!=null)rightEdge=max(rightEdge,delta(ra,rb))
+                    if(la!=null&&lb!=null){val e=delta(la,lb);if(e>leftEdge){leftEdge=e;leftWidth=k}}
+                    if(ra!=null&&rb!=null){val e=delta(ra,rb);if(e>rightEdge){rightEdge=e;rightWidth=k}}
                 }
                 val l=pix(x-uy*9*s,y+ux*9*s)?:break
                 val r=pix(x+uy*9*s,y-ux*9*s)?:break
                 val v=min(delta(c,l),delta(c,r))
-                // A white, dark-bordered game guide is not a coloured shaft.
-                val rr=c shr 16 and 255;val gg=c shr 8 and 255;val bb=c and 255
-                val colour=maxOf(rr,gg,bb)-minOf(rr,gg,bb)
-                val on=min(leftEdge,rightEdge)>14 && v>13 && colour>18
+                // Validate a shaft using its cross-section and relative
+                // edge strength, not the hue of the cue or the table.
+                val localNoise=delta(l,r)
+                val threshold=max(9.0,min(22.0,7.0+localNoise*.35))
+                val width=leftWidth+rightWidth+2
+                val symmetric=abs(leftWidth-rightWidth)<=3
+                val on=min(leftEdge,rightEdge)>threshold &&
+                    v>max(8.0,threshold*.7) && width in 6..16 && symmetric
                 total++
                 if(on){
                     hits++;run++;longest=max(longest,run)
@@ -530,7 +536,7 @@ internal object CueOnlyDetector {
                     if(j<15)near++
                 }else run=0
             }
-            if(total<12||hits<10||near<3||first>10||last-first<14||longest<3)return 0.0
+            if(total<12||hits<10||near<3||first>10||last-first<14||longest<3||hits.toDouble()/(last-first+1)<.55)return 0.0
             return hits*2.0+near*2+longest+sum/100
         }
         var best:Ray?=null
@@ -685,16 +691,17 @@ internal object CueAxisVision {
     private val ready:Boolean by lazy { try { OpenCVLoader.initLocal() } catch(e:Throwable){false} }
     fun detect(p:IntArray,w:Int,h:Int,s:Double):List<Axis>{
         if(!ready)return emptyList()
-        val gray=Mat(h,w,CvType.CV_8UC1);val edges=Mat();val lines=Mat()
+        val gray=Mat(h,w,CvType.CV_8UC1);val edges=Mat();val lines=Mat();val channelEdges=Mat()
         try{
             val bytes=ByteArray(p.size)
-            for(i in p.indices){
-                val c=p[i]
-                // Max channel retains saturated gold/purple cue decoration.
-                bytes[i]=maxOf(c shr 16 and 255,c shr 8 and 255,c and 255).toByte()
+            // Equal-luminance colours may still have strong channel boundaries.
+            // Merge gradients from all three channels. No cloth or shaft palette.
+            for(shift in intArrayOf(16,8,0)){
+                for(i in p.indices)bytes[i]=(p[i] shr shift and 255).toByte()
+                gray.put(0,0,bytes)
+                Imgproc.Canny(gray,channelEdges,22.0,65.0)
+                if(edges.empty())channelEdges.copyTo(edges) else Core.bitwise_or(edges,channelEdges,edges)
             }
-            gray.put(0,0,bytes)
-            Imgproc.Canny(gray,edges,45.0,110.0)
             Imgproc.HoughLinesP(edges,lines,1.0,PI/720,max(18,(28*s).roundToInt()),35*s,12*s)
             val out=ArrayList<Axis>()
             for(i in 0 until lines.rows()){
@@ -703,6 +710,6 @@ internal object CueAxisVision {
             }
             return out.sortedByDescending{hypot(it.x2-it.x1,it.y2-it.y1)}.take(180)
         }catch(e:Exception){return emptyList()}
-        finally{gray.release();edges.release();lines.release()}
+        finally{gray.release();edges.release();lines.release();channelEdges.release()}
     }
 }
