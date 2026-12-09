@@ -76,7 +76,10 @@ internal object LineDetector {
             for(j in -8..8 step 2)for(i in -8..8 step 2)if(i*i+j*j<=64) {
                 inner++;if(at(mask,xx+i*s,yy+j*s)>0)filled++
             }
-            if(filled>inner*.48)continue
+            if(filled>inner*.65)continue
+            // A highlighted object ball may carry a white ring too. A hollow
+            // contact ring is preferred over a circle with a solid coloured core.
+            val solid=CircleVision.valid(p,w,h,xx.toDouble(),yy.toDouble(),s)
             var ring=0;var visible=0
             for(k in 0 until 32) {
                 val a=k*2*PI/32
@@ -89,7 +92,7 @@ internal object LineDetector {
                 visible++
             }
             if(ring<visible*.45)continue
-            val score=v.toDouble()/offsets.size+ring/32.0-filled.toDouble()/inner
+            val score=v.toDouble()/offsets.size+ring/32.0-filled.toDouble()/inner-(if(solid) .55 else 0.0)
             if(score>ringScore){ringScore=score;gx=xx;gy=yy}
         }
         if(!ringScore.isFinite())return null
@@ -145,10 +148,44 @@ internal object LineDetector {
                 incomingScore=score;incomingAngle=atan2(uy,ux);incomingHits=hits;whiteX=x.toDouble();whiteY=y.toDouble()
             }
         }
-        if(incomingHits<1 || incomingScore<1.8)return null
+        if(incomingHits<1 || incomingScore<1.8){
+            // Near contact: the white ball and ghost overlap, so there is
+            // physically no long exposed guide to measure. Verify the shaft
+            // on the opposite side of the white ball using local paired edges.
+            var bestClose=0.0
+            for(y in max(t+cr,gy-(31*s).roundToInt())..min(b-cr-1,gy+(31*s).roundToInt()))
+                for(x in max(l+cr,gx-(31*s).roundToInt())..min(r-cr-1,gx+(31*s).roundToInt())){
+                    val d=hypot((x-gx).toDouble(),(y-gy).toDouble())
+                    if(d<5*s||d>=31*s)continue
+                    val white=whiteness(x,y)
+                    if(white<.54)continue
+                    val ux=(x-gx)/d;val uy=(y-gy)/d
+                    var shaft=0;var seen=0
+                    for(j in 0..19){
+                        val rr=(22+j*3)*s
+                        val xx=x+ux*rr;val yy=y+uy*rr
+                        fun pixel(a:Double,b0:Double):Int?{
+                            val ix=a.roundToInt();val iy=b0.roundToInt()
+                            return if(ix in 0 until w&&iy in 0 until h)p[iy*w+ix] else null
+                        }
+                        fun delta(a:Int,b0:Int):Int=(abs((a shr 16 and 255)-(b0 shr 16 and 255))+
+                            abs((a shr 8 and 255)-(b0 shr 8 and 255))+abs((a and 255)-(b0 and 255)))/3
+                        val c=pixel(xx,yy)?:break
+                        val a=pixel(xx-uy*7*s,yy+ux*7*s)?:break
+                        val b0=pixel(xx+uy*7*s,yy-ux*7*s)?:break
+                        seen++
+                        if(min(delta(c,a),delta(c,b0))>18)shaft++
+                    }
+                    if(seen<5||shaft<5||shaft.toDouble()/seen<.35)continue
+                    val score=white*2+shaft.toDouble()/seen+shaft*.025
+                    if(score>bestClose){bestClose=score;whiteX=x.toDouble();whiteY=y.toDouble();incomingAngle=atan2(uy,ux)}
+                }
+            if(bestClose==0.0)return null
+        }
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
         val railLeft=table.left.toDouble();val railRight=table.right.toDouble()
         val railTop=table.top.toDouble();val railBottom=table.bottom.toDouble()
+        fun nearPocket(x:Double,y:Double)=table.pockets.any{hypot(x-it.first,y-it.second)<42*s}
         val atRail=(abs(gx-railLeft)<8*s && inX<0)||(abs(railRight-gx)<8*s && inX>0)||
             (abs(gy-railTop)<8*s && inY<0)||(abs(railBottom-gy)<8*s && inY>0)
         // Anchor to the actual object ball whenever its centre is verified.
@@ -203,7 +240,7 @@ internal object LineDetector {
                 val a=k*PI/90;val ux=cos(a);val uy=sin(a)
                 if(ux*inX+uy*inY<-.02)continue
                 val x=gx+ux*diameter;val y=gy+uy*diameter
-                if(x<railLeft-2*s||x>railRight+2*s||y<railTop-2*s||y>railBottom+2*s)continue
+                if((x<railLeft-3*s||x>railRight+3*s||y<railTop-3*s||y>railBottom+3*s)&&!nearPocket(x,y))continue
                 if(!solidBall(x,y))continue
                 val q=max(circleEvidence(x,y),DarkBallGeometry.score(p,w,h,x,y,s))
                 if(q>best){best=q;objX=x;objY=y}
@@ -343,8 +380,18 @@ internal object BankGeometry {
         // Clamp small measurement errors and process a zero-distance reflection.
         // Reject only grossly out-of-table origins.
         val tolerance=table.radius*.65f
-        if(x<left-tolerance||x>right+tolerance||y<top-tolerance||y>bottom+tolerance)
+        if(x<left-tolerance||x>right+tolerance||y<top-tolerance||y>bottom+tolerance){
+            // A ball may sit in the open mouth beyond the nominal straight
+            // cushion. Only allow an outward path into that nearby pocket.
+            val pocket=table.pockets.minByOrNull{hypot(it.first-x,it.second-y)}
+            if(pocket!=null){
+                val vx=pocket.first-x;val vy=pocket.second-y
+                val along=vx*dx+vy*dy;val cross=abs(vx*dy-vy*dx)
+                if(hypot(vx,vy)<42*s&&along>0f&&cross<18*s)
+                    return Route(listOf(Segment(x,y,x+dx*along,y+dy*along)),true)
+            }
             return Route(emptyList(),false)
+        }
         x=x.coerceIn(left,right);y=y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
         // At most one cushion rebound, ending at the next cushion or pocket.
