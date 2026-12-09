@@ -108,8 +108,11 @@ class OverlayService : Service() {
                 ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
                 ballTime=now
             }
-            val noGuide=if(mode==2) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
-            val detected=if(mode==1) LineDetector.find(pixels,w,h,bounds,ballCache) else noGuide?.paths
+            // Auto: measured game guide is the highest-confidence observation.
+            // If it disappears, use the independently measured cue shaft.
+            val guided=if(mode==1) LineDetector.find(pixels,w,h,bounds,ballCache) else null
+            val noGuide=if(guided==null) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
+            val detected=guided ?: noGuide?.paths
             if(detected==null){
                 previous=null;guide?.update(null,0,0);return
             }
@@ -164,10 +167,10 @@ class OverlayService : Service() {
         }
         panel.addView(button,LinearLayout.LayoutParams(-1,-2))
         val modes=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        val one=Button(this).apply { text="1"; minWidth=0; minimumWidth=0 }
-        val two=Button(this).apply { text="2"; minWidth=0; minimumWidth=0 }
+        val one=Button(this).apply { text="Auto"; minWidth=0; minimumWidth=0 }
+        val two=Button(this).apply { text="Cue"; minWidth=0; minimumWidth=0 }
         val dp=resources.displayMetrics.density
-        val modeWidth=(42*dp).roundToInt()
+        val modeWidth=(66*dp).roundToInt()
         val modeHeight=(42*dp).roundToInt()
         modes.addView(one,LinearLayout.LayoutParams(modeWidth,modeHeight))
         modes.addView(two,LinearLayout.LayoutParams(modeWidth,modeHeight))
@@ -200,7 +203,7 @@ class OverlayService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Line Extender")
-            .setContentText("Extending the visible short guideline")
+            .setContentText("Automatic guide and cue geometry")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -490,38 +493,70 @@ internal object CueOnlyDetector {
                 if(n>=70)candidates.add(BallDot((sx/n).toFloat(),(sy/n).toFloat()))
             }
         if(candidates.isEmpty())return null
+        // Hough line segments are geometric shaft candidates. Do not scan
+        // arbitrary contrast rays: both edges of a real shaft must agree.
+        val axes=CueAxisVision.detect(p,w,h,s)
+        if(axes.isEmpty())return null
+        fun wrap(a:Double)=atan2(sin(a),cos(a))
         fun score(ball:BallDot,a:Double):Double{
             val ux=cos(a);val uy=sin(a)
-            var hits=0;var near=0;var total=0;var run=0;var longest=0;var sum=0.0
-            for(j in 0..44){
-                val d=(22+j*5)*s
+            var hits=0;var near=0;var run=0;var longest=0;var sum=0.0
+            var first=-1;var last=-1;var total=0
+            for(j in 0..52){
+                val d=(20+j*4)*s
                 val x=ball.x+ux*d;val y=ball.y+uy*d
                 val c=pix(x,y)?:break
-                val l=pix(x-uy*8*s,y+ux*8*s)?:break
-                val r=pix(x+uy*8*s,y-ux*8*s)?:break
+                var leftEdge=0.0;var rightEdge=0.0
+                for(k in 2..7){
+                    val d0=k*s;val d1=(k+2)*s
+                    val la=pix(x-uy*d0,y+ux*d0);val lb=pix(x-uy*d1,y+ux*d1)
+                    val ra=pix(x+uy*d0,y-ux*d0);val rb=pix(x+uy*d1,y-ux*d1)
+                    if(la!=null&&lb!=null)leftEdge=max(leftEdge,delta(la,lb))
+                    if(ra!=null&&rb!=null)rightEdge=max(rightEdge,delta(ra,rb))
+                }
+                val l=pix(x-uy*9*s,y+ux*9*s)?:break
+                val r=pix(x+uy*9*s,y-ux*9*s)?:break
                 val v=min(delta(c,l),delta(c,r))
-                val brightness=((c shr 16 and 255)+(c shr 8 and 255)+(c and 255))/3
-                val on=v>27 && brightness>55
+                // A white, dark-bordered game guide is not a coloured shaft.
+                val rr=c shr 16 and 255;val gg=c shr 8 and 255;val bb=c and 255
+                val colour=maxOf(rr,gg,bb)-minOf(rr,gg,bb)
+                val on=min(leftEdge,rightEdge)>14 && v>13 && colour>18
                 total++
                 if(on){
                     hits++;run++;longest=max(longest,run)
-                    sum+=min(v,120.0)
-                    if(j<12)near++
+                    if(first<0)first=j
+                    last=j
+                    sum+=min(100.0,min(leftEdge,rightEdge))
+                    if(j<15)near++
                 }else run=0
             }
-            if(total<9||hits<9||near<4||longest<5||hits.toDouble()/total<.45)return 0.0
-            return hits*2.0+near*3+longest*1.5+sum/100
+            if(total<12||hits<10||near<3||first>10||last-first<14||longest<3)return 0.0
+            return hits*2.0+near*2+longest+sum/100
         }
         var best:Ray?=null
-        for(ball in candidates)for(k in 0 until 180){
-            val a=k*PI/90
-            val q=score(ball,a)
-            if(q>(best?.score?:0.0))best=Ray(ball,a,q)
+        for(ball in candidates)for(axis in axes){
+            val ax=axis.x1-ball.x;val ay=axis.y1-ball.y
+            val bx=axis.x2-ball.x;val by=axis.y2-ball.y
+            val vx=bx-ax;val vy=by-ay;val len=hypot(vx,vy)
+            if(len<35*s)continue
+            var ux=vx/len;var uy=vy/len
+            if((ax+bx)*ux+(ay+by)*uy<0){ux=-ux;uy=-uy}
+            val cross=abs(ax*uy-ay*ux)
+            val start=min(ax*ux+ay*uy,bx*ux+by*uy)
+            val end=max(ax*ux+ay*uy,bx*ux+by*uy)
+            if(cross>9*s||start< -6*s||start>155*s||end<65*s)continue
+            val a=atan2(uy,ux)
+            for(k in -8..8){
+                val angle=a+k*PI/1800
+                val q=score(ball,angle)
+                if(q>(best?.score?:0.0))best=Ray(ball,angle,q)
+            }
         }
         val coarse=best?:return null
         var fine=coarse
-        for(k in -20..20){
-            val a=coarse.angle+k*PI/1800
+        // Refine the angular maximum around a real line, not a full-circle guess.
+        for(k in -12..12){
+            val a=coarse.angle+k*PI/3600
             val q=score(coarse.ball,a)
             if(q>fine.score)fine=Ray(coarse.ball,a,q)
         }
@@ -639,5 +674,35 @@ internal object CircleVision {
             android.util.Log.w("LineExtender","Circle scan fallback",e)
             return emptyList()
         }finally{gray.release();blurred.release();circles.release()}
+    }
+}
+
+
+/** Canny + probabilistic Hough shaft proposals. The ray scorer independently
+ * verifies paired edges and the connection to the cue ball. */
+internal object CueAxisVision {
+    data class Axis(val x1:Double,val y1:Double,val x2:Double,val y2:Double)
+    private val ready:Boolean by lazy { try { OpenCVLoader.initLocal() } catch(e:Throwable){false} }
+    fun detect(p:IntArray,w:Int,h:Int,s:Double):List<Axis>{
+        if(!ready)return emptyList()
+        val gray=Mat(h,w,CvType.CV_8UC1);val edges=Mat();val lines=Mat()
+        try{
+            val bytes=ByteArray(p.size)
+            for(i in p.indices){
+                val c=p[i]
+                // Max channel retains saturated gold/purple cue decoration.
+                bytes[i]=maxOf(c shr 16 and 255,c shr 8 and 255,c and 255).toByte()
+            }
+            gray.put(0,0,bytes)
+            Imgproc.Canny(gray,edges,45.0,110.0)
+            Imgproc.HoughLinesP(edges,lines,1.0,PI/720,max(18,(28*s).roundToInt()),35*s,12*s)
+            val out=ArrayList<Axis>()
+            for(i in 0 until lines.rows()){
+                val v=lines.get(i,0)?:continue
+                if(v.size>=4)out.add(Axis(v[0],v[1],v[2],v[3]))
+            }
+            return out.sortedByDescending{hypot(it.x2-it.x1,it.y2-it.y1)}.take(180)
+        }catch(e:Exception){return emptyList()}
+        finally{gray.release();edges.release();lines.release()}
     }
 }
