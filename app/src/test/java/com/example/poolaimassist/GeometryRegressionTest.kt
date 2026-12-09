@@ -76,4 +76,17 @@ class GeometryRegressionTest {
         assertTrue(r.pocket)
         assertTrue(r.marginalPocket)
     }
+
+    @Test fun fewOverlayPixelsDoNotInvalidateBall(){
+        val old=IntArray(9){0xff101010.toInt()}
+        val changed=old.copyOf()
+        for(i in 0..3)changed[i]=0xffffff00.toInt()
+        assertFalse(SceneStability.changed(old,changed))
+        changed[4]=0xffffff00.toInt()
+        assertTrue(SceneStability.changed(old,changed))
+    }
+    @Test fun stableTableBoundsIgnoreSmallVoteJitter(){
+        assertTrue(SceneStability.sameTable(table,table.copy(top=101f)))
+        assertFalse(SceneStability.sameTable(table,table.copy(top=104f)))
+    }
 }

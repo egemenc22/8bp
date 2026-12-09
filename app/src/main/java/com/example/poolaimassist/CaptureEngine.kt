@@ -68,6 +68,10 @@ class CaptureEngine(
         }, delay)
     }
 
+    private var statsStart=android.os.SystemClock.elapsedRealtime()
+    private var statsCount=0
+    private var statsWork=0L
+
     private fun grabFrame() {
         val reader = imageReader ?: return
         val image = try {
@@ -76,24 +80,38 @@ class CaptureEngine(
             null
         } ?: return
 
-        try {
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * width
-
-            val bitmap = Bitmap.createBitmap(
-                width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888
-            )
-            bitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-            if (cropped !== bitmap) bitmap.recycle()
-            onFrame(cropped)
-        } catch (e: Exception) {
-            // Swallow transient capture errors (e.g. during rotation) - next frame will retry.
-        } finally {
-            image.close()
+        val started=android.os.SystemClock.elapsedRealtime()
+        // Release the ImageReader slot before expensive vision processing.
+        // acquireLatestImage keeps only the newest available screen image.
+        val cropped=try {
+            val plane=image.planes[0]
+            val buffer=plane.buffer
+            val pixelStride=plane.pixelStride
+            val rowStride=plane.rowStride
+            val rowPadding=rowStride-pixelStride*width
+            val bitmap=Bitmap.createBitmap(width+rowPadding/pixelStride,height,Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.copyPixelsFromBuffer(buffer)
+                Bitmap.createBitmap(bitmap,0,0,width,height).also {
+                    if(it!==bitmap)bitmap.recycle()
+                }
+            } catch(e:Exception) {
+                if(!bitmap.isRecycled)bitmap.recycle()
+                throw e
+            }
+        }catch(e:Exception){null}
+        finally{image.close()}
+        if(cropped==null)return
+        try{onFrame(cropped)}
+        catch(e:Exception){if(!cropped.isRecycled)cropped.recycle()}
+        val now=android.os.SystemClock.elapsedRealtime()
+        statsCount++
+        statsWork+=now-started
+        if(now-statsStart>=5000L){
+            val fps=statsCount*1000.0/(now-statsStart)
+            android.util.Log.d("LineExtender","Capture fps="+String.format(java.util.Locale.ROOT,"%.1f",fps)+
+                " mean frame ms="+(statsWork/maxOf(1,statsCount)))
+            statsStart=now;statsCount=0;statsWork=0L
         }
     }
 

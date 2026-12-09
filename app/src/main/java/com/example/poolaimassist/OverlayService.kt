@@ -43,6 +43,7 @@ class OverlayService : Service() {
     private var lastW = 0
     private var lastH = 0
     private var ballCache: List<BallDot> = emptyList()
+    private var ballStamp: List<IntArray> = emptyList()
     private var previous: AimPaths? = null
     private var pixelsCache = IntArray(0)
     override fun onBind(intent: Intent?): IBinder? = null
@@ -93,21 +94,35 @@ class OverlayService : Service() {
             sampled.getPixels(pixels, 0, w, 0, 0, w, h)
             val now=android.os.SystemClock.elapsedRealtime()
             if(w!=lastW||h!=lastH){
-                table=null;tableTime=0;ballTime=0;previous=null;ballCache=emptyList()
+                table=null;tableTime=0;ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()
                 lastW=w;lastH=h
             }
             if(table==null || now-tableTime>=1000L){
                 val old=table
-                table=TableGeometry.detect(pixels,w,h)
+                val fresh=TableGeometry.detect(pixels,w,h)
+                // Pocket votes can jitter by a pixel between otherwise identical
+                // frames. Keep the prior bounds if the change is negligible.
+                table=if(old!=null&&fresh!=null&&SceneStability.sameTable(old,fresh))old else fresh
                 tableTime=now
-                if(old!=table){ballTime=0;previous=null}
+                if(old!=table){ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()}
             }
             val bounds=table
             if(bounds==null){previous=null;guide?.update(null,0,0);return}
-            // Refresh the shared ball centres before detecting a target branch.
-            if(ballTime==0L||now-ballTime>=180L){
+            // Check cached ball interiors on every captured frame. Small
+            // overlaid line changes are ignored; widespread changes invalidate
+            // the old geometry immediately. Heavy scans remain rate-limited.
+            val changed=ballCache.indices.any { i ->
+                i>=ballStamp.size || SceneStability.changed(ballStamp[i],
+                    SceneStability.sample(pixels,w,h,ballCache[i],bounds.radius))
+            }
+            val age=now-ballTime
+            if(ballTime==0L||age>=150L||(changed&&age>=65L)){
                 ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
-                ballTime=now
+                ballStamp=ballCache.map { SceneStability.sample(pixels,w,h,it,bounds.radius) }
+                ballTime=android.os.SystemClock.elapsedRealtime()
+            }else if(changed){
+                // Do not show a trajectory using ball positions from before a shot.
+                previous=null;guide?.update(null,0,0);return
             }
             // Auto: measured game guide is the highest-confidence observation.
             // If it disappears, use the independently measured cue shaft.
@@ -134,7 +149,7 @@ class OverlayService : Service() {
             if(mode==aimMode)guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
-            previous=null;ballTime=0;guide?.update(null, 0, 0)
+            previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
         } finally {
             if (sampled !== bitmap && !sampled.isRecycled) sampled.recycle()
@@ -721,5 +736,38 @@ internal object CueAxisVision {
             return out.sortedByDescending{hypot(it.x2-it.x1,it.y2-it.y1)}.take(180)
         }catch(e:Exception){return emptyList()}
         finally{gray.release();edges.release();lines.release();channelEdges.release()}
+    }
+}
+
+
+/** Local ball interior signatures; no table colour assumptions. */
+internal object SceneStability {
+    private val offsets=arrayOf(0f to 0f,-.48f to 0f,.48f to 0f,0f to -.48f,0f to .48f,
+        -.34f to -.34f,.34f to -.34f,-.34f to .34f,.34f to .34f)
+    fun sample(p:IntArray,w:Int,h:Int,b:BallDot,radius:Float):IntArray =
+        IntArray(offsets.size){i->
+            val x=(b.x+offsets[i].first*radius).roundToInt().coerceIn(0,w-1)
+            val y=(b.y+offsets[i].second*radius).roundToInt().coerceIn(0,h-1)
+            p[y*w+x]
+        }
+    fun changed(old:IntArray,new:IntArray):Boolean{
+        if(old.size!=9||new.size!=9)return true
+        var different=0
+        for(i in old.indices){
+            val a=old[i];val b=new[i]
+            val delta=(abs((a shr 16 and 255)-(b shr 16 and 255))+
+                abs((a shr 8 and 255)-(b shr 8 and 255))+
+                abs((a and 255)-(b and 255)))/3
+            if(delta>30)different++
+        }
+        return different>=5
+    }
+    fun sameTable(a:TableGeometry,b:TableGeometry):Boolean{
+        val e=a.radius*.16f
+        return abs(a.left-b.left)<=e&&abs(a.right-b.right)<=e&&
+            abs(a.top-b.top)<=e&&abs(a.bottom-b.bottom)<=e&&abs(a.radius-b.radius)<=e
+            &&a.pockets.size==b.pockets.size&&a.pockets.indices.all{
+                hypot(a.pockets[it].first-b.pockets[it].first,a.pockets[it].second-b.pockets[it].second)<=e
+            }
     }
 }
