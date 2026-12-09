@@ -116,4 +116,26 @@ class GeometryRegressionTest {
     @Test fun flatClothHasNoRadialCentre(){
         assertNull(RadialCentre.refine(IntArray(10000){0x334455},100,100,50.0,50.0,14.0))
     }
+
+    @Test fun cushionFitRecoversVisibleEdgesWithoutFeltHue(){
+        val w=1000;val h=600
+        for(felt in intArrayOf(0x005599,0x606060,0x208030,0xbb9955)){
+            val p=IntArray(w*h){i->
+                val x=i%w;val y=i/w
+                if(x in 100..899&&y in 100..499)felt else 0xe0e0e0
+            }
+            val prior=TableGeometry(117f,118f,882f,482f,14f,emptyList())
+            val fit=CushionVision.refine(p,w,h,prior)
+            assertNotNull(fit)
+            assertTrue(abs(fit!!.left-114f)<=2f)
+            assertTrue(abs(fit.top-114f)<=2f)
+            assertTrue(abs(fit.right-885f)<=2f)
+            assertTrue(abs(fit.bottom-485f)<=2f)
+            assertEquals(6,fit.pockets.size)
+        }
+    }
+    @Test fun cushionFitRejectsUniformScene(){
+        val prior=TableGeometry(114f,114f,886f,486f,14f,emptyList())
+        assertNull(CushionVision.refine(IntArray(1000*600){0x556677},1000,600,prior))
+    }
 }

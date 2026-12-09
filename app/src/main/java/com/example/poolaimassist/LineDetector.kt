@@ -520,7 +520,8 @@ internal data class TableGeometry(
             val top=tm.second+33*s;val bottom=bm.second-30*s
             val pockets=listOf(Pair(leftX,tm.second+5*s),Pair(xMid,tm.second-7*s),Pair(rightX,tm.second+5*s),
                 Pair(leftX,bm.second-1*s),Pair(xMid,bm.second+7*s),Pair(rightX,bm.second-1*s))
-            return TableGeometry(leftX+28*s,top,rightX-28*s,bottom,14*s,pockets)
+            val prior=TableGeometry(leftX+28*s,top,rightX-28*s,bottom,14*s,pockets)
+            return CushionVision.refine(p,w,h,prior) ?: prior
         }
     }
 }
@@ -688,5 +689,78 @@ internal object RadialCentre {
             if(hypot(cx-x,cy-y)>r*.23)return null
         }
         return Pair(cx,cy)
+    }
+}
+
+
+/** Refine the visible straight cushion nose from many local RGB gradients.
+ * The supplied London table artwork has an approximately 2:1 felt rectangle.
+ * Its corner pocket centres are about 13/866 of the felt width beyond the
+ * straight edges, and side pockets about 24/866. These are visual priors,
+ * not extracted collision shapes; use only after a consistent edge fit.
+ */
+internal object CushionVision {
+    fun refine(p:IntArray,w:Int,h:Int,prior:TableGeometry):TableGeometry? {
+        if(w<2||h<2||p.size!=w*h)return null
+        val r=prior.radius
+        if(!r.isFinite()||r<4f)return null
+        val s=r/14f
+        val width=prior.right-prior.left
+        val height=prior.bottom-prior.top
+        if(width<100*s||height<50*s)return null
+        fun difference(a:Int,b:Int):Float =
+            (abs((a shr 16 and 255)-(b shr 16 and 255))+
+             abs((a shr 8 and 255)-(b shr 8 and 255))+
+             abs((a and 255)-(b and 255)))/3f
+        fun edge(expected:Float,vertical:Boolean):Float? {
+            val coords=ArrayList<Int>()
+            if(vertical){
+                for(i in 0..48)coords.add((prior.top+height*(.14f+.72f*i/48)).roundToInt())
+            }else{
+                for(i in 0..24){
+                    coords.add((prior.left+width*(.12f+.26f*i/24)).roundToInt())
+                    coords.add((prior.left+width*(.62f+.26f*i/24)).roundToInt())
+                }
+            }
+            val half=max(1,(2*s).roundToInt())
+            val range=max(3,(11*s).roundToInt())
+            var best=Float.NEGATIVE_INFINITY
+            var rawBest=0f;var at=0
+            for(d in expected.roundToInt()-range..expected.roundToInt()+range){
+                val values=ArrayList<Float>()
+                for(q in coords){
+                    val aX=if(vertical)d-half else q
+                    val bX=if(vertical)d+half else q
+                    val aY=if(vertical)q else d-half
+                    val bY=if(vertical)q else d+half
+                    if(aX !in 0 until w||bX !in 0 until w||aY !in 0 until h||bY !in 0 until h)continue
+                    values.add(difference(p[aY*w+aX],p[bY*w+bX]))
+                }
+                if(values.size<35)continue
+                values.sort()
+                val median=values[values.size/2]
+                val score=median-.4f*abs(d-expected)/s
+                if(score>best){best=score;rawBest=median;at=d}
+            }
+            return if(rawBest>=19f)at.toFloat() else null
+        }
+        val l=edge(prior.left-r,true)?:return null
+        val rr=edge(prior.right+r,true)?:return null
+        val t=edge(prior.top-r,false)?:return null
+        val b=edge(prior.bottom+r,false)?:return null
+        val fw=rr-l;val fh=b-t
+        if(fw<=0||fh<=0||abs(fw/fh-2f)>.075f)return null
+        if(abs(fw-(width+2*r))>18*s||abs(fh-(height+2*r))>18*s)return null
+        val corner=fw*13f/866f
+        val side=fw*24f/866f
+        val mid=(l+rr)/2
+        val pockets=listOf(l-corner to t-corner,mid to t-side,rr+corner to t-corner,
+            l-corner to b+corner,mid to b+side,rr+corner to b+corner)
+        // Keep old pocket estimates when their displacement is too large:
+        // unusual artwork must not silently be treated as standard geometry.
+        if(prior.pockets.size==6&&prior.pockets.indices.any {
+            hypot(prior.pockets[it].first-pockets[it].first,prior.pockets[it].second-pockets[it].second)>18*s
+        })return null
+        return TableGeometry(l+r,t+r,rr-r,b-r,r,pockets)
     }
 }
