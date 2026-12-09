@@ -640,10 +640,10 @@ internal object CircleVision {
     fun detect(p:IntArray,w:Int,h:Int,table:TableGeometry):List<BallDot> {
         if(!ready)return emptyList()
         val s=table.radius/14.0
-        val left=(table.left-table.radius).roundToInt().coerceIn(0,w-1)
-        val right=(table.right+table.radius).roundToInt().coerceIn(left+1,w)
-        val top=(table.top-table.radius).roundToInt().coerceIn(0,h-1)
-        val bottom=(table.bottom+table.radius).roundToInt().coerceIn(top+1,h)
+        val left=(table.left-table.radius-8*s).roundToInt().coerceIn(0,w-1)
+        val right=(table.right+table.radius+8*s).roundToInt().coerceIn(left+1,w)
+        val top=(table.top-table.radius-8*s).roundToInt().coerceIn(0,h-1)
+        val bottom=(table.bottom+table.radius+8*s).roundToInt().coerceIn(top+1,h)
         val width=right-left;val height=bottom-top
         if(width<100||height<60)return emptyList()
         val gray=Mat(height,width,CvType.CV_8UC1)
@@ -665,7 +665,8 @@ internal object CircleVision {
                 val c=circles.get(0,i)?:continue
                 if(c.size<3)continue
                 val x=c[0]+left;val y=c[1]+top
-                if(x<table.left-3*s||x>table.right+3*s||y<table.top-3*s||y>table.bottom+3*s)continue
+                if((x<table.left-3*s||x>table.right+3*s||y<table.top-3*s||y>table.bottom+3*s)&&
+                    table.pockets.none{hypot(x-it.first,y-it.second)<42*s})continue
                 if(!valid(p,w,h,x,y,s))continue
                 if(result.none{hypot(it.x-x,it.y-y)<23*s})result.add(BallDot(x.toFloat(),y.toFloat()))
                 if(result.size==16)break
