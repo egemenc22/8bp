@@ -149,8 +149,8 @@ internal object LineDetector {
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
         val railLeft=table.left.toDouble();val railRight=table.right.toDouble()
         val railTop=table.top.toDouble();val railBottom=table.bottom.toDouble()
-        val atRail=(gx-railLeft<4*s && inX<0)||(railRight-gx<4*s && inX>0)||
-            (gy-railTop<4*s && inY<0)||(railBottom-gy<4*s && inY>0)
+        val atRail=(abs(gx-railLeft)<8*s && inX<0)||(abs(railRight-gx)<8*s && inX>0)||
+            (abs(gy-railTop)<8*s && inY<0)||(abs(railBottom-gy)<8*s && inY>0)
         // Anchor to the actual object ball whenever its centre is verified.
         // The contact ring belongs to the moving cue ball, not the object ball.
         val diameter=2.0*table.radius
@@ -174,11 +174,7 @@ internal object LineDetector {
             abs(dist-diameter)<5*s && vx*inX+vy*inY>=-s && solidBall(ball.x.toDouble(),ball.y.toDouble()) &&
                 hypot(ball.x-whiteX,ball.y-whiteY)>diameter*.7
         }.minByOrNull{abs(hypot((it.x-gx).toDouble(),(it.y-gy).toDouble())-diameter)}
-        if(atRail && objectBall==null){
-            // Reflect the incoming direction, not a tangent to a fictitious ball.
-            return AimPaths(null,AimLine((gx-inX*3*s).toFloat(),(gy-inY*3*s).toFloat(),
-                inX.toFloat(),inY.toFloat()),gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
-        }
+
 
         // If the ball scan missed an object, locate the circular boundary
         // around the ring. Use a fixed diameter, reject weak edge evidence.
@@ -212,7 +208,15 @@ internal object LineDetector {
                 val q=max(circleEvidence(x,y),DarkBallGeometry.score(p,w,h,x,y,s))
                 if(q>best){best=q;objX=x;objY=y}
             }
-            if(best<27)return null
+            if(best<27){
+                if(atRail){
+                    // Start at the measured contact point. BankGeometry clamps
+                    // a small overshoot and reflects even at zero travel.
+                    return AimPaths(null,AimLine(gx.toFloat(),gy.toFloat(),inX.toFloat(),inY.toFloat()),
+                        gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
+                }
+                return null
+            }
         }
         val normal=atan2(objY-gy,objX-gx)
         // Look for the visible, dark-bordered white branch FROM the object
@@ -275,13 +279,12 @@ internal object LineDetector {
         val norm=hypot(dx-dy*slope,dy+dx*slope)
         val fittedAngle=atan2(dy+dx*slope,dx-dy*slope)
         val deviation=abs(atan2(sin(fittedAngle-normal),cos(fittedAngle-normal)))
-        val acceptFit=fit!=null && deviation<=15*PI/180 && abs(fit.first)<=4*s
+        val acceptFit=fit!=null && deviation<=10*PI/180 && abs(fit.first)<=3*s
         val tx=if(acceptFit)cos(fittedAngle) else cos(normal)
         val ty=if(acceptFit)sin(fittedAngle) else sin(normal)
-        val offset=if(acceptFit)fit?.first?:0.0 else 0.0
-        val baseX=objX-dy*offset;val baseY=objY+dx*offset
-        val along=(objX-baseX)*tx+(objY-baseY)*ty
-        val cx=baseX+tx*along;val cy=baseY+ty*along
+        // The target trajectory always passes through the ball centre.
+        // The measured short guide refines direction only, never translation.
+        val cx=objX;val cy=objY
         val reach=if(!acceptFit||samples.isEmpty())table.radius.toDouble() else max(table.radius.toDouble(),samples.last().t*norm)
         val target=AimLine((cx+tx*reach).toFloat(),(cy+ty*reach).toFloat(),
             tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
@@ -336,8 +339,11 @@ internal object BankGeometry {
         if(norm<.001f) return Route(emptyList(),false)
         var dx=line.dx/norm; var dy=line.dy/norm
         var x=line.x; var y=line.y
-        // Do not teleport a guide that is already beyond the cushion back onto it.
-        if ((x<left && dx<0)||(x>right && dx>0)||(y<top && dy<0)||(y>bottom && dy>0))
+        // A measured centre can be a few pixels outside the estimated cushion.
+        // Clamp small measurement errors and process a zero-distance reflection.
+        // Reject only grossly out-of-table origins.
+        val tolerance=table.radius*.65f
+        if(x<left-tolerance||x>right+tolerance||y<top-tolerance||y>bottom+tolerance)
             return Route(emptyList(),false)
         x=x.coerceIn(left,right);y=y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
@@ -346,7 +352,7 @@ internal object BankGeometry {
             val tx=when { dx>.0001f -> (right-x)/dx; dx<-.0001f -> (left-x)/dx; else -> Float.POSITIVE_INFINITY }
             val ty=when { dy>.0001f -> (bottom-y)/dy; dy<-.0001f -> (top-y)/dy; else -> Float.POSITIVE_INFINITY }
             val dist=min(tx,ty)
-            if(!dist.isFinite() || dist<0f) return Route(result,false)
+            if(!dist.isFinite() || dist<-.01f) return Route(result,false)
             val ex=x+dx*dist; val ey=y+dy*dist
             val hitX=abs(tx-dist)<.05f
             val hitY=abs(ty-dist)<.05f
@@ -374,7 +380,7 @@ internal object BankGeometry {
             if(pocketDist.isFinite())return Route(result,true)
             if(hitX) dx=-dx
             if(hitY) dy=-dy
-            x=ex; y=ey
+            x=ex.coerceIn(left,right); y=ey.coerceIn(top,bottom)
         }
         return Route(result,false)
     }
