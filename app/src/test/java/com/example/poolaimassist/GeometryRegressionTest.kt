@@ -1,0 +1,66 @@
+package com.example.poolaimassist
+
+import kotlin.math.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class GeometryRegressionTest {
+    private val table=TableGeometry(100f,100f,900f,500f,14f,emptyList())
+    private fun close(expected:Float,actual:Float)=assertEquals(expected,actual,.02f)
+
+    @Test fun directBankReflectsAtEqualAngles(){
+        val route=BankGeometry.trace(AimLine(500f,200f,1f,-.5f),table)
+        assertEquals(2,route.segments.size)
+        val a=route.segments[0];val b=route.segments[1]
+        close(100f,a.y2);close(a.x2,b.x1);close(a.y2,b.y1)
+        close((a.y2-a.y1)/(a.x2-a.x1),-(b.y2-b.y1)/(b.x2-b.x1))
+    }
+    @Test fun ballTouchingRailStillReflects(){
+        val r=BankGeometry.trace(AimLine(500f,100f,0f,-1f),table)
+        assertEquals(1,r.segments.size)
+        close(100f,r.segments[0].y1);close(500f,r.segments[0].y2)
+    }
+    @Test fun slightMeasurementOvershootStillReflects(){
+        val r=BankGeometry.trace(AimLine(500f,96f,0f,-1f),table)
+        assertEquals(1,r.segments.size)
+        close(100f,r.segments[0].y1);close(500f,r.segments[0].y2)
+    }
+    @Test fun grosslyOutsideRejected(){
+        assertTrue(BankGeometry.trace(AimLine(500f,60f,0f,-1f),table).segments.isEmpty())
+    }
+    @Test fun sidePocketTerminatesWithoutReflection(){
+        val t=table.copy(pockets=listOf(500f to 78f))
+        val r=BankGeometry.trace(AimLine(500f,300f,0f,-1f),t)
+        assertTrue(r.pocket);assertEquals(1,r.segments.size)
+        assertTrue(r.segments[0].y2>=t.top)
+    }
+    @Test fun collisionIsAtTwoRadii(){
+        close(72f,ContactGeometry.entry(100f,0f,1f,0f,28f)!!)
+        close(0f,ContactGeometry.entry(28f,0f,1f,0f,28f)!!)
+    }
+    @Test fun tangentAndMovingAwayDoNotCollide(){
+        assertNull(ContactGeometry.entry(100f,28f,1f,0f,28f))
+        assertNull(ContactGeometry.entry(-28f,0f,1f,0f,28f))
+    }
+    @Test fun shallowContactIsNotSkipped(){
+        val entry=ContactGeometry.entry(2f,27.95f,1f,0f,28f)
+        assertNotNull(entry)
+        close(2f-sqrt(28f*28f-27.95f*27.95f),entry!!)
+    }
+    @Test fun nearestBallStopsPrimaryAndStartsSecondary(){
+        val near=BallDot(400f,300f);val far=BallDot(600f,300f)
+        val prediction=CollisionGeometry.trace(AimLine(200f,300f,1f,0f),table,listOf(far,near))
+        assertEquals(near,prediction.hit)
+        close(372f,prediction.primary.segments.last().x2)
+        assertNotNull(prediction.secondary)
+        close(400f,prediction.secondary!!.segments.first().x1)
+        close(572f,prediction.secondary!!.segments.last().x2)
+    }
+    @Test fun ballAfterCushionIsDetected(){
+        val obstacle=BallDot(700f,200f)
+        val prediction=CollisionGeometry.trace(AimLine(300f,200f,1f,-.5f),table,listOf(obstacle))
+        assertEquals(obstacle,prediction.hit)
+        assertEquals(2,prediction.primary.segments.size)
+        close(100f,prediction.primary.segments.first().y2)
+    }
+}

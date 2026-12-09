@@ -406,7 +406,10 @@ internal object CollisionGeometry {
             val len=hypot(dx,dy)
             if(len>0.01f){
                 val d=((line.x-first.x1)*dx+(line.y-first.y1)*dy)/len
-                if(d>0f&&d<len-3*s)segs[0]=first.copy(x1=first.x1+dx*d/len,y1=first.y1+dy*d/len)
+                val lineNorm=hypot(line.dx,line.dy)
+                val alignment=if(lineNorm>.001f)(dx*line.dx+dy*line.dy)/(len*lineNorm)else 0f
+                // Never trim the reflected leg when a ball starts against the cushion.
+                if(alignment>.999f&&d>0f&&d<len-3*s)segs[0]=first.copy(x1=first.x1+dx*d/len,y1=first.y1+dy*d/len)
             }
         }
         val primary=cut.route.copy(segments=segs)
@@ -427,11 +430,7 @@ internal object CollisionGeometry {
             var nearest=len;var hit:BallDot?=null
             for(b in balls){
                 val bx=b.x-seg.x1;val by=b.y-seg.y1
-                val along=bx*dx+by*dy;val cross=bx*dy-by*dx
-                if(along<=diameter*.12f||abs(cross)>=diameter)continue
-                val entry=along-sqrt(max(0f,diameter*diameter-cross*cross))
-                if(entry< -diameter*.20f)continue
-                val d=max(0f,entry)
+                val d=ContactGeometry.entry(bx,by,dx,dy,diameter)?:continue
                 if(d<nearest){nearest=d;hit=b}
             }
             val b=hit
@@ -439,7 +438,7 @@ internal object CollisionGeometry {
                 val x=seg.x1+dx*nearest;val y=seg.y1+dy*nearest
                 out.add(seg.copy(x2=x,y2=y))
                 val nx=b.x-x;val ny=b.y-y;val norm=hypot(nx,ny)
-                if(norm>.001f && (nx*dx+ny*dy)/norm>.08f)return Cut(BankGeometry.Route(out,false),b,nx/norm,ny/norm)
+                if(norm>.001f && (nx*dx+ny*dy)/norm>0f)return Cut(BankGeometry.Route(out,false),b,nx/norm,ny/norm)
                 return Cut(BankGeometry.Route(out,false),null)
             }
             out.add(seg)
@@ -581,11 +580,7 @@ internal object CueOnlyDetector {
             var bestD=len;var hit:BallDot?=null
             for(b in obstacles){
                 val bx=b.x-seg.x1;val by=b.y-seg.y1
-                val along=bx*ux+by*uy;val cross=bx*uy-by*ux
-                if(along<=0f||abs(cross)>=diameter)continue
-                val entry=along-sqrt(max(0f,diameter*diameter-cross*cross))
-                if(entry< -table.radius*.25f)continue
-                val d=max(0f,entry)
+                val d=ContactGeometry.entry(bx,by,ux,uy,diameter)?:continue
                 if(d<bestD){bestD=d;hit=b}
             }
             val ball=hit

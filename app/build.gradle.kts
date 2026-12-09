@@ -31,6 +31,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     // Official Android computer-vision library (Apache-2.0).
     implementation("org.opencv:opencv:4.10.0")
     implementation("androidx.core:core-ktx:1.13.1")

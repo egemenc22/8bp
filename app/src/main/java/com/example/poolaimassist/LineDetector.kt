@@ -374,7 +374,7 @@ internal object BankGeometry {
                 min(abs(ey-top),abs(ey-bottom))<16*s
             val sideMouth=hitY && abs(ex-(left+right)/2)<20*s
             if(!pocketDist.isFinite() && (cornerMouth||sideMouth))pocketDist=dist
-            val end=if(pocketDist.isFinite())pocketDist else dist
+            val end=if(pocketDist.isFinite())pocketDist.coerceIn(0f,max(0f,dist)) else max(0f,dist)
             val startGap=0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
             if(pocketDist.isFinite())return Route(result,true)
@@ -509,5 +509,24 @@ internal object DarkBallGeometry {
             if(q>best){best=q;xx=x;yy=y}
         }
         return BallDot(xx.toFloat(),yy.toFloat())
+    }
+}
+
+
+/** First forward contact of two equal-radius balls, for a unit direction.
+ * Coordinates are ball centres. Ignore exact tangency and motion away;
+ * tolerate small overlap caused by image measurement, not deep overlap.
+ */
+internal object ContactGeometry {
+    fun entry(bx:Float,by:Float,dx:Float,dy:Float,diameter:Float):Float? {
+        if(diameter<=0f||!diameter.isFinite())return null
+        val along=bx*dx+by*dy
+        if(along<=0f)return null
+        val cross=bx*dy-by*dx
+        val discriminant=diameter*diameter-cross*cross
+        if(discriminant<=diameter*diameter*1e-6f)return null
+        val d=along-sqrt(discriminant)
+        if(d< -diameter*.20f)return null
+        return max(0f,d)
     }
 }
