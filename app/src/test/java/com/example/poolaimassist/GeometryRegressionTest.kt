@@ -16,12 +16,12 @@ class GeometryRegressionTest {
         close((a.y2-a.y1)/(a.x2-a.x1),-(b.y2-b.y1)/(b.x2-b.x1))
     }
     @Test fun ballTouchingRailStillReflects(){
-        val r=BankGeometry.trace(AimLine(500f,100f,0f,-1f),table)
+        val r=BankGeometry.trace(AimLine(400f,100f,0f,-1f),table)
         assertEquals(1,r.segments.size)
         close(100f,r.segments[0].y1);close(500f,r.segments[0].y2)
     }
     @Test fun slightMeasurementOvershootStillReflects(){
-        val r=BankGeometry.trace(AimLine(500f,96f,0f,-1f),table)
+        val r=BankGeometry.trace(AimLine(400f,96f,0f,-1f),table)
         assertEquals(1,r.segments.size)
         close(100f,r.segments[0].y1);close(500f,r.segments[0].y2)
     }
@@ -57,8 +57,8 @@ class GeometryRegressionTest {
         close(572f,prediction.secondary!!.segments.last().x2)
     }
     @Test fun ballAfterCushionIsDetected(){
-        val obstacle=BallDot(700f,200f)
-        val prediction=CollisionGeometry.trace(AimLine(300f,200f,1f,-.5f),table,listOf(obstacle))
+        val obstacle=BallDot(650f,200f)
+        val prediction=CollisionGeometry.trace(AimLine(250f,200f,1f,-.5f),table,listOf(obstacle))
         assertEquals(obstacle,prediction.hit)
         assertEquals(2,prediction.primary.segments.size)
         close(100f,prediction.primary.segments.first().y2)
