@@ -34,7 +34,7 @@ internal object LineDetector {
             if(same) {cloth[i]=1; matches++}
             if(ll>125 && maxOf(rr,gg,bb)-minOf(rr,gg,bb)<42 && (!same || ll>fl+30)) {mask[i]=1;count++}
         }
-        if(matches < (r-l)*(b-t)*.55 || count<20 || count>(r-l)*(b-t)*.15) return null
+        if(count<20 || count>(r-l)*(b-t)*.15) return null
         fun index(x:Double,y:Double):Int {
             val xx=x.roundToInt();val yy=y.roundToInt()
             return if(xx in l until r && yy in t until b) yy*w+xx else -1
@@ -132,7 +132,7 @@ internal object LineDetector {
             val white=whiteness(x,y)
             if(white<.56)continue
             val dist=hypot((x-gx).toDouble(),(y-gy).toDouble())
-            if(dist<29*s)continue
+            if(dist<27*s)continue
             val ux=(x-gx)/dist;val uy=(y-gy)/dist
             var d=17*s;var hits=0;var total=0
             while(d<dist-10*s){
@@ -162,7 +162,11 @@ internal object LineDetector {
                 val idx=index(x+i*s,y+j*s)
                 if(idx>=0){total++;if(cloth[idx].toInt()==0)filled++}
             }
-            return (total>=20 && filled>=total*.44) || (darkCloth && DarkBallGeometry.score(p,w,h,x,y,s)>0)
+            // A local geometric check takes precedence over the global cloth
+            // colour model. In particular black balls may have the same hue.
+            return CircleVision.valid(p,w,h,x,y,s) ||
+                (total>=20 && filled>=total*.44) ||
+                DarkBallGeometry.score(p,w,h,x,y,s)>0
         }
         val objectBall=balls.filter{ball ->
             val vx=ball.x-gx;val vy=ball.y-gy
@@ -205,7 +209,7 @@ internal object LineDetector {
                 val x=gx+ux*diameter;val y=gy+uy*diameter
                 if(x<railLeft-2*s||x>railRight+2*s||y<railTop-2*s||y>railBottom+2*s)continue
                 if(!solidBall(x,y))continue
-                val q=max(circleEvidence(x,y),if(darkCloth)DarkBallGeometry.score(p,w,h,x,y,s) else 0.0)
+                val q=max(circleEvidence(x,y),DarkBallGeometry.score(p,w,h,x,y,s))
                 if(q>best){best=q;objX=x;objY=y}
             }
             if(best<27)return null
@@ -292,7 +296,7 @@ internal object LineDetector {
             for(k in -20..20) {
                 val a=tangent+k*PI/360
                 val ux=cos(a);val uy=sin(a)
-                if(!darkCloth && ux*inX+uy*inY<.10)continue
+                if(ux*inX+uy*inY<.035)continue
                 var hits=0;var near=0;var far=0;var end=16*s
                 for(j in 0..24) {
                     val d=(17+j*1.5)*s
