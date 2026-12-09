@@ -89,4 +89,31 @@ class GeometryRegressionTest {
         assertTrue(SceneStability.sameTable(table,table.copy(top=101f)))
         assertFalse(SceneStability.sameTable(table,table.copy(top=104f)))
     }
+
+    @Test fun railAtSideWithoutDetectedPocketDoesNotEndRoute(){
+        val r=BankGeometry.trace(AimLine(500f,300f,0f,-1f),table)
+        assertFalse(r.pocket)
+        assertEquals(2,r.segments.size)
+    }
+    @Test fun nearPocketButWrongExitDoesNotClaimPocket(){
+        val t=table.copy(pockets=listOf(500f to 78f))
+        val r=BankGeometry.trace(AimLine(450f,110f,1f,0f),t)
+        assertFalse(r.pocket)
+    }
+    @Test fun radialFitRefinesDarkBallWithoutFeltPalette(){
+        val w=100;val h=100
+        val cx=51.25;val cy=49.5;val radius=14.0
+        val p=IntArray(w*h){i->
+            val d=hypot(i%w-cx,i/w-cy)
+            val alpha=(radius+.5-d).coerceIn(0.0,1.0)
+            fun mix(a:Int,b:Int)=(a*(1-alpha)+b*alpha).roundToInt()
+            (mix(83,8) shl 16) or (mix(91,8) shl 8) or mix(98,8)
+        }
+        val fit=RadialCentre.refine(p,w,h,50.0,50.5,radius)
+        assertNotNull(fit)
+        assertTrue(hypot(fit!!.first-cx,fit.second-cy)<.8)
+    }
+    @Test fun flatClothHasNoRadialCentre(){
+        assertNull(RadialCentre.refine(IntArray(10000){0x334455},100,100,50.0,50.0,14.0))
+    }
 }

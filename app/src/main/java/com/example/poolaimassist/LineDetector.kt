@@ -270,6 +270,10 @@ internal object LineDetector {
             val q=centreQuality(x,y)
             if(q>quality){quality=q;refinedX=x;refinedY=y}
         }
+        val radial=RadialCentre.refine(p,w,h,refinedX,refinedY,table.radius.toDouble())
+        if(radial!=null&&abs(hypot(radial.first-gx,radial.second-gy)-diameter)<=4*s){
+            refinedX=radial.first;refinedY=radial.second
+        }
         objX=refinedX;objY=refinedY
         val normal=atan2(objY-gy,objX-gx)
         // Look for the visible, dark-bordered white branch FROM the object
@@ -429,7 +433,8 @@ internal object BankGeometry {
                 val along=vx*dx+vy*dy
                 val cross=abs(vx*dy-vy*dx)
                 val mouth=if(abs(px-(left+right)/2)<s*8) 23*s else 26*s
-                if(along>=0f && along<=dist+60*s && cross<mouth) {
+                if(along>=0f && along<=dist+60*s && cross<mouth &&
+                    hypot(px-ex,py-ey)<=mouth+6*s) {
                     val entry=along-sqrt(max(0f,mouth*mouth-cross*cross))
                     if(entry<=dist+5*s && max(0f,entry)<pocketDist){
                         pocketDist=max(0f,entry)
@@ -439,11 +444,10 @@ internal object BankGeometry {
                     }
                 }
             }
-            // If the rail contact is inside an opening, terminate there, never reflect.
-            val cornerMouth=min(abs(ex-left),abs(ex-right))<16*s &&
-                min(abs(ey-top),abs(ey-bottom))<16*s
-            val sideMouth=hitY && abs(ex-(left+right)/2)<20*s
-            if(!pocketDist.isFinite() && (cornerMouth||sideMouth))pocketDist=dist
+            // A corner or side position is not a pocket by itself.
+            // Require an actual detected pocket and a compatible exit ray.
+            // Uncertain near-jaw shots retain a geometric rebound instead
+            // of being unconditionally terminated as a successful pocket.
             val end=if(pocketDist.isFinite())pocketDist.coerceIn(0f,max(0f,dist)) else max(0f,dist)
             val startGap=0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
@@ -611,5 +615,78 @@ internal object PocketConfidence {
         if(s<=0f||!cross.isFinite()||!travel.isFinite())return false
         val margin=(12f*s-min(7f*s,travel*.006f)).coerceAtLeast(5f*s)
         return bounces==0&&abs(cross)<margin
+    }
+}
+
+
+/** Bounded, robust subpixel fit of a known-radius circular silhouette.
+ * Use RGB gradients, not absolute felt or ball hue. Opposing angular
+ * samples reject one-sided glints, numbers and isolated guide strokes.
+ */
+internal object RadialCentre {
+    private val dirs=Array(32){i->Pair(cos(i*PI/16),sin(i*PI/16))}
+    fun refine(p:IntArray,w:Int,h:Int,x:Double,y:Double,r:Double):Pair<Double,Double>?{
+        if(w<2||h<2||p.size!=w*h||r<4||!r.isFinite()||!x.isFinite()||!y.isFinite())return null
+        fun channel(xx:Double,yy:Double,shift:Int):Double{
+            val ix=floor(xx).toInt();val iy=floor(yy).toInt()
+            if(ix !in 0 until w-1||iy !in 0 until h-1)return Double.NaN
+            val tx=xx-ix;val ty=yy-iy;val i=iy*w+ix
+            fun c(j:Int)=((p[j] shr shift) and 255).toDouble()
+            return (1-ty)*((1-tx)*c(i)+tx*c(i+1))+ty*((1-tx)*c(i+w)+tx*c(i+w+1))
+        }
+        fun edge(cx:Double,cy:Double,ux:Double,uy:Double,d:Double):Double{
+            var v=0.0
+            for(shift in intArrayOf(16,8,0)){
+                val a=channel(cx+ux*(d-1),cy+uy*(d-1),shift)
+                val b=channel(cx+ux*(d+1),cy+uy*(d+1),shift)
+                if(!a.isFinite()||!b.isFinite())return 0.0
+                v+=abs(a-b)
+            }
+            return v/3
+        }
+        var cx=x;var cy=y
+        repeat(2){
+            val radii=DoubleArray(32){Double.NaN}
+            val span=(r*.25).coerceIn(1.5,4.0)
+            for(i in dirs.indices){
+                val (ux,uy)=dirs[i]
+                var best=0.0;var dBest=r
+                for(k in -6..6){
+                    val d=r+k*span/6
+                    val v=edge(cx,cy,ux,uy,d)
+                    if(v>best){best=v;dBest=d}
+                }
+                if(best>=12.0)radii[i]=dBest
+            }
+            val candidates=ArrayList<Pair<Double,Double>>()
+            for(i in 0 until 16){
+                val a=radii[i];val b=radii[i+16]
+                if(!a.isFinite()||!b.isFinite())continue
+                if(abs((a+b)/2-r)>span*.65)continue
+                val (ux,uy)=dirs[i]
+                val e=(a-b)/2
+                candidates.add(Pair(atan2(uy,ux),e))
+            }
+            if(candidates.size<9)return null
+            // Fit opposing radius differences to centre translation.
+            fun solve(rows:List<Pair<Double,Double>>):Pair<Double,Double>?{
+                var aa=0.0;var ab=0.0;var bb=0.0;var ax=0.0;var bx=0.0
+                for((angle,e) in rows){
+                    val u=cos(angle);val v=sin(angle)
+                    aa+=u*u;ab+=u*v;bb+=v*v;ax+=u*e;bx+=v*e
+                }
+                val det=aa*bb-ab*ab
+                if(det<rows.size*rows.size*.08)return null
+                return Pair((ax*bb-bx*ab)/det,(bx*aa-ax*ab)/det)
+            }
+            val rough=solve(candidates)?:return null
+            val inliers=candidates.filter{(a,e)->abs(e-cos(a)*rough.first-sin(a)*rough.second)<=max(1.0,r*.09)}
+            if(inliers.size<8)return null
+            val fit=solve(inliers)?:return null
+            if(hypot(fit.first,fit.second)>span)return null
+            cx+=fit.first;cy+=fit.second
+            if(hypot(cx-x,cy-y)>r*.23)return null
+        }
+        return Pair(cx,cy)
     }
 }

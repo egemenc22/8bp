@@ -697,7 +697,9 @@ internal object CircleVision {
                 if((x<table.left-3*s||x>table.right+3*s||y<table.top-3*s||y>table.bottom+3*s)&&
                     table.pockets.none{hypot(x-it.first,y-it.second)<42*s})continue
                 if(!valid(p,w,h,x,y,s))continue
-                if(result.none{hypot(it.x-x,it.y-y)<23*s})result.add(BallDot(x.toFloat(),y.toFloat()))
+                val refined=RadialCentre.refine(p,w,h,x,y,table.radius.toDouble())
+                val cx=refined?.first?:x;val cy=refined?.second?:y
+                if(result.none{hypot(it.x-cx,it.y-cy)<23*s})result.add(BallDot(cx.toFloat(),cy.toFloat()))
                 if(result.size==16)break
             }
             return result
