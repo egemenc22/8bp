@@ -259,13 +259,14 @@ private class ExtensionView(context: Context) : View(context) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
         }
+        drawPocketWarning(canvas,target?.primary,s)
         var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
             val prediction = CollisionGeometry.trace(cue, table, obstacles)
             cuePrediction=prediction
             val route = prediction.primary
-            paint.color = if (route.pocket) Color.rgb(255, 65, 65) else Color.rgb(60,200,255)
+            paint.color = if (route.pocket && !route.marginalPocket) Color.rgb(255,65,65) else if(route.marginalPocket) Color.rgb(255,155,35) else Color.rgb(60,200,255)
             paint.strokeWidth = max(1.8f, 2.2f*s)
             paint.pathEffect = DashPathEffect(floatArrayOf(10f*s, 7f*s), 0f)
             for (segment in route.segments) {
@@ -273,6 +274,7 @@ private class ExtensionView(context: Context) : View(context) {
                     segment.x2-origin[0], segment.y2-origin[1], paint)
             }
             paint.pathEffect = null
+            drawPocketWarning(canvas,route,s)
         }
         // If both branches claim the same stationary ball, the collision
         // sequence is ambiguous without speeds. Suppress conflicting routes.
@@ -290,6 +292,17 @@ private class ExtensionView(context: Context) : View(context) {
         paint.strokeWidth=max(1.8f,2.2f*s)
         paint.pathEffect=null
         for(segment in route.segments)canvas.drawLine(segment.x1-origin[0],segment.y1-origin[1],segment.x2-origin[0],segment.y2-origin[1],paint)
+        drawPocketWarning(canvas,route,s)
+    }
+
+    // Orange hollow marker = geometrically possible pocket, not guaranteed.
+    private fun drawPocketWarning(canvas:Canvas,route:BankGeometry.Route?,s:Float){
+        if(route?.marginalPocket!=true)return
+        val end=route.segments.lastOrNull()?:return
+        paint.color=Color.rgb(255,155,35)
+        paint.pathEffect=null
+        paint.strokeWidth=max(2f,2.5f*s)
+        canvas.drawCircle(end.x2-origin[0],end.y2-origin[1],7*s,paint)
     }
 }
 
@@ -416,7 +429,8 @@ internal object CollisionGeometry {
         val hit=cut.hit?:return Prediction(primary,null)
         val second=AimLine(hit.x,hit.y,cut.nx,cut.ny)
         val others=active.filter { it!=hit }
-        val secondary=cut(BankGeometry.trace(second,table),others,28*s).route
+        val secondRoute=cut(BankGeometry.trace(second,table),others,28*s).route
+        val secondary=if(secondRoute.pocket)secondRoute.copy(marginalPocket=true)else secondRoute
         return Prediction(primary,secondary,hit)
     }
 
