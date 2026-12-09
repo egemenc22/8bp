@@ -255,6 +255,22 @@ internal object LineDetector {
                 return null
             }
         }
+        // Refine the cached centre in the current frame without letting a
+        // highlight or a number move it far away from the contact circle.
+        var refinedX=objX;var refinedY=objY
+        fun centreQuality(x:Double,y:Double):Double{
+            val contactError=abs(hypot(x-gx,y-gy)-diameter)/s
+            if(contactError>5.0)return -1.0
+            return max(circleEvidence(x,y),DarkBallGeometry.score(p,w,h,x,y,s))-
+                2.0*contactError-1.2*hypot(x-objX,y-objY)/s
+        }
+        var quality=centreQuality(objX,objY)
+        for(j in -4..4)for(i in -4..4){
+            val x=objX+i*.5*s;val y=objY+j*.5*s
+            val q=centreQuality(x,y)
+            if(q>quality){quality=q;refinedX=x;refinedY=y}
+        }
+        objX=refinedX;objY=refinedY
         val normal=atan2(objY-gy,objX-gx)
         // Look for the visible, dark-bordered white branch FROM the object
         // centre. The contact normal is a prior, not the measured guide.
@@ -366,7 +382,7 @@ internal object LineDetector {
 /** A ball-centre ray reflected off a rectangular cushion, with pocket gaps. */
 internal object BankGeometry {
     data class Segment(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
-    data class Route(val segments: List<Segment>, val pocket: Boolean)
+    data class Route(val segments: List<Segment>, val pocket: Boolean, val marginalPocket:Boolean=false)
     fun trace(line: AimLine, table: TableGeometry): Route {
         val s=table.radius/14f
         val left=table.left; val right=table.right
@@ -388,12 +404,13 @@ internal object BankGeometry {
                 val vx=pocket.first-x;val vy=pocket.second-y
                 val along=vx*dx+vy*dy;val cross=abs(vx*dy-vy*dx)
                 if(hypot(vx,vy)<42*s&&along>0f&&cross<18*s)
-                    return Route(listOf(Segment(x,y,x+dx*along,y+dy*along)),true)
+                    return Route(listOf(Segment(x,y,x+dx*along,y+dy*along)),true,true)
             }
             return Route(emptyList(),false)
         }
         x=x.coerceIn(left,right);y=y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
+        var travel=0f
         // At most one cushion rebound, ending at the next cushion or pocket.
         repeat(2) { step ->
             val tx=when { dx>.0001f -> (right-x)/dx; dx<-.0001f -> (left-x)/dx; else -> Float.POSITIVE_INFINITY }
@@ -406,6 +423,7 @@ internal object BankGeometry {
             // Check the actual ray against six pocket centres, not a rectangular corner zone.
             val pockets=table.pockets
             var pocketDist=Float.POSITIVE_INFINITY
+            var marginal=true
             for((px,py) in pockets) {
                 val vx=px-x;val vy=py-y
                 val along=vx*dx+vy*dy
@@ -413,7 +431,12 @@ internal object BankGeometry {
                 val mouth=if(abs(px-(left+right)/2)<s*8) 23*s else 26*s
                 if(along>=0f && along<=dist+60*s && cross<mouth) {
                     val entry=along-sqrt(max(0f,mouth*mouth-cross*cross))
-                    if(entry<=dist+5*s) pocketDist=min(pocketDist,max(0f,entry))
+                    if(entry<=dist+5*s && max(0f,entry)<pocketDist){
+                        pocketDist=max(0f,entry)
+                        // Conservative uncertainty margin for full-power training.
+                        // This is not a measured Miniclip pocket acceptance model.
+                        marginal=!PocketConfidence.central(cross,travel+max(0f,along),s,step)
+                    }
                 }
             }
             // If the rail contact is inside an opening, terminate there, never reflect.
@@ -424,7 +447,8 @@ internal object BankGeometry {
             val end=if(pocketDist.isFinite())pocketDist.coerceIn(0f,max(0f,dist)) else max(0f,dist)
             val startGap=0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
-            if(pocketDist.isFinite())return Route(result,true)
+            if(pocketDist.isFinite())return Route(result,true,marginal)
+            travel+=max(0f,dist)
             if(hitX) dx=-dx
             if(hitY) dy=-dy
             x=ex.coerceIn(left,right); y=ey.coerceIn(top,bottom)
@@ -575,5 +599,17 @@ internal object ContactGeometry {
         val d=along-sqrt(discriminant)
         if(d< -diameter*.20f)return null
         return max(0f,d)
+    }
+}
+
+
+/** Conservative geometry-only pocket confidence. The numbers are a display
+ * heuristic, not fitted game physics. Long paths amplify angular errors;
+ * every rebound introduces additional unknown cushion and spin effects. */
+internal object PocketConfidence {
+    fun central(cross:Float,travel:Float,s:Float,bounces:Int):Boolean{
+        if(s<=0f||!cross.isFinite()||!travel.isFinite())return false
+        val margin=(12f*s-min(7f*s,travel*.006f)).coerceAtLeast(5f*s)
+        return bounces==0&&abs(cross)<margin
     }
 }
