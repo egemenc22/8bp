@@ -17,6 +17,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import kotlin.math.*
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.Mat
+import org.opencv.core.CvType
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 
 class OverlayService : Service() {
     companion object {
@@ -364,8 +369,19 @@ internal object CollisionGeometry {
             if(result.none{hypot(it.x-refined.x,it.y-refined.y)<sep})result.add(refined)
             if(result.size>=16)break
         }
-        // In dark felt, the ordinary RGB edge detector can miss the black ball.
-        // Prefer the locally validated dark-ball centre over overlapping candidates.
+        // Hough circles complement the radial detector on difficult cloth colours.
+        // Only merge circles with a locally verified solid interior.
+        val verified=CircleVision.detect(p,w,h,table)
+        if(verified.isNotEmpty()){
+            val merged=ArrayList<BallDot>(verified)
+            for(ball in result){
+                if(merged.size>=16)break
+                if(merged.none{hypot(it.x-ball.x,it.y-ball.y)<23*s} &&
+                    CircleVision.valid(p,w,h,ball.x.toDouble(),ball.y.toDouble(),s.toDouble()))
+                    merged.add(ball)
+            }
+            return merged
+        }
         DarkBallGeometry.find(p,w,h,table)?.let { black ->
             result.removeAll{hypot(it.x-black.x,it.y-black.y)<19*s}
             if(result.size>=16)result.removeAt(result.lastIndex)
@@ -547,5 +563,81 @@ internal object CueOnlyDetector {
             return Result(AimPaths(target,cue,gx,gy,wx,wy),incoming)
         }
         return Result(AimPaths(null,null,whiteX=wx,whiteY=wy),incoming)
+    }
+}
+
+
+/** Hough-gradient circle proposals plus independent local RGB verification.
+ * See OpenCV Hough Circle Transform documentation. No global cloth hue
+ * requirement and no need to classify the ball's number or stripe pattern.
+ */
+internal object CircleVision {
+    private val dirs=Array(32){i->Pair(cos(i*PI/16),sin(i*PI/16))}
+    private val ready:Boolean by lazy {
+        try { OpenCVLoader.initLocal() }
+        catch(e:Throwable){android.util.Log.w("LineExtender","OpenCV unavailable",e);false}
+    }
+    fun valid(p:IntArray,w:Int,h:Int,x:Double,y:Double,s:Double):Boolean {
+        fun pixel(ux:Double,uy:Double,r:Double):Int? {
+            val xx=(x+ux*r*s).roundToInt();val yy=(y+uy*r*s).roundToInt()
+            return if(xx in 0 until w&&yy in 0 until h)p[yy*w+xx] else null
+        }
+        fun diff(a:Int,b:Int):Int =
+            (abs((a shr 16 and 255)-(b shr 16 and 255))+
+             abs((a shr 8 and 255)-(b shr 8 and 255))+
+             abs((a and 255)-(b and 255)))/3
+        val outside=dirs.mapNotNull{(ux,uy)->pixel(ux,uy,19.0)}
+        if(outside.size<24)return false
+        fun med(shift:Int)=outside.map{it shr shift and 255}.sorted()[outside.size/2]
+        val bg=(med(16) shl 16) or (med(8) shl 8) or med(0)
+        var interior=0;var edges=0;var valid=0
+        for((ux,uy) in dirs){
+            val inside=pixel(ux,uy,7.0)?:continue
+            val a=pixel(ux,uy,10.0)?:continue
+            val b=pixel(ux,uy,17.0)?:continue
+            valid++
+            if(diff(inside,bg)>16)interior++
+            if(diff(a,b)>16)edges++
+        }
+        return valid>=24&&interior>=valid*.75&&edges>=valid*.63
+    }
+    fun detect(p:IntArray,w:Int,h:Int,table:TableGeometry):List<BallDot> {
+        if(!ready)return emptyList()
+        val s=table.radius/14.0
+        val left=(table.left-table.radius).roundToInt().coerceIn(0,w-1)
+        val right=(table.right+table.radius).roundToInt().coerceIn(left+1,w)
+        val top=(table.top-table.radius).roundToInt().coerceIn(0,h-1)
+        val bottom=(table.bottom+table.radius).roundToInt().coerceIn(top+1,h)
+        val width=right-left;val height=bottom-top
+        if(width<100||height<60)return emptyList()
+        val gray=Mat(height,width,CvType.CV_8UC1)
+        val blurred=Mat();val circles=Mat()
+        try{
+            val bytes=ByteArray(width*height)
+            var n=0
+            for(y in top until bottom)for(x in left until right){
+                val c=p[y*w+x]
+                bytes[n++]=((77*(c shr 16 and 255)+150*(c shr 8 and 255)+29*(c and 255)) shr 8).toByte()
+            }
+            gray.put(0,0,bytes)
+            val kernel=max(3,(5*s).roundToInt() or 1).toDouble()
+            Imgproc.GaussianBlur(gray,blurred,Size(kernel,kernel),.8*s)
+            Imgproc.HoughCircles(blurred,circles,Imgproc.HOUGH_GRADIENT,1.0,23*s,65.0,18.0,
+                max(3,(11*s).roundToInt()),max(4,(16*s).roundToInt()))
+            val result=ArrayList<BallDot>()
+            for(i in 0 until circles.cols()){
+                val c=circles.get(0,i)?:continue
+                if(c.size<3)continue
+                val x=c[0]+left;val y=c[1]+top
+                if(x<table.left-3*s||x>table.right+3*s||y<table.top-3*s||y>table.bottom+3*s)continue
+                if(!valid(p,w,h,x,y,s))continue
+                if(result.none{hypot(it.x-x,it.y-y)<23*s})result.add(BallDot(x.toFloat(),y.toFloat()))
+                if(result.size==16)break
+            }
+            return result
+        }catch(e:Exception){
+            android.util.Log.w("LineExtender","Circle scan fallback",e)
+            return emptyList()
+        }finally{gray.release();blurred.release();circles.release()}
     }
 }
