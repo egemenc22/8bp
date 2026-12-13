@@ -48,7 +48,7 @@ internal object TrainingEngine {
         if(!inside(q)||pockets.any{(it-q).len()<2.3*R})return null
         return q
     }
-    fun simulate(balls:List<Ball>,direction:V,power:Int,record:Boolean=false):Result{
+    fun simulate(balls:List<Ball>,direction:V,power:Int,record:Boolean=false,deadlineNanos:Long=Long.MAX_VALUE,expectedFirst:Int?=null):Result{
         val bodies=balls.map{Body(it.id,it.p)}
         val cue=bodies.firstOrNull{it.id==0}
         val dir=direction.unit()
@@ -62,8 +62,9 @@ internal object TrainingEngine {
         if(record)frames.add(snapshot())
         var settled=false
         for(tick in 0 until 3600){
+            if(tick%32==0&&(Thread.currentThread().isInterrupted||System.nanoTime()>=deadlineNanos))break
             for(b in bodies){
-                if(!b.active)continue
+                if(!b.active||(b.v.x==0.0&&b.v.y==0.0))continue
                 b.p=b.p+b.v*DT
                 val speed=b.v.len()
                 b.v=if(speed<=FRICTION*DT)V(0.0,0.0)else b.v*(1-FRICTION*DT/speed)
@@ -84,8 +85,10 @@ internal object TrainingEngine {
                 for(i in bodies.indices)for(j in i+1 until bodies.size){
                     val a=bodies[i];val b=bodies[j]
                     if(!a.active||!b.active)continue
-                    val delta=b.p-a.p;val d=delta.len()
-                    if(d>=2*R||d<1e-8)continue
+                    val dx=b.p.x-a.p.x;val dy=b.p.y-a.p.y
+                    val squared=dx*dx+dy*dy
+                    if(squared>=4*R*R||squared<1e-16)continue
+                    val delta=V(dx,dy);val d=sqrt(squared)
                     val n=delta*(1/d)
                     val approach=(a.v-b.v).dot(n)
                     val correction=n*((2*R-d)*.5)
@@ -98,6 +101,7 @@ internal object TrainingEngine {
                     }
                 }
             }
+            if(expectedFirst!=null&&(pots.containsKey(0)||(firstHit!=null&&firstHit!=expectedFirst)))break
             if(record&&tick%8==7)frames.add(snapshot())
             if(bodies.none{it.active&&it.v.len()>.01}){settled=true;break}
         }
@@ -106,7 +110,10 @@ internal object TrainingEngine {
         return Result(end,pots,firstHit,frames,settled)
     }
 
-    fun choose(balls:List<Ball>):Shot?{
+    fun choose(balls:List<Ball>,budgetMs:Long=1200L):Shot?{
+        if(budgetMs<=0)return null
+        val deadline=System.nanoTime()+budgetMs.coerceAtMost(5000L)*1_000_000L
+        fun expired()=Thread.currentThread().isInterrupted||System.nanoTime()>=deadline
         val cue=balls.firstOrNull{it.id==0}?:return null
         val objects=balls.filter{it.id!=0}
         val legal=if(objects.any{it.id!=8})objects.filter{it.id!=8}else objects
@@ -136,6 +143,7 @@ internal object TrainingEngine {
             candidates.add(Shot(kind,first.id,target.id,pi,dir,power,listOf(cue.p,ghost)+path+tail,rank))
         }
         for(first in legal)for((pi,pocket) in pockets.withIndex()){
+            if(expired())return null
             if((pocket-first.p).len()<R)continue
             propose(first,first,pi,listOf(first.p,pocket),emptyList(),"Düz")
             for(wall in 0..3){
@@ -149,23 +157,42 @@ internal object TrainingEngine {
                 propose(first,target,pi,listOf(first.p,hit),listOf(target.p,pocket),"Kombinasyon")
             }
         }
-        // Validate candidates by running the same physical model used for playback.
-        // Check several powers and small angular offsets, never claim an untested pot.
+        // Breadth before depth: try each promising baseline before spending
+        // time on small offsets. Return the best validated shot at the deadline.
+        val ranked=candidates.sortedByDescending{it.score}.take(24)
         var best:Shot?=null
-        for(c in candidates.sortedByDescending{it.score}.take(24)){
-            if(Thread.currentThread().isInterrupted)return null
-            if(best!=null&&c.score<best.score-8)break
-            val powers=if(c.kind=="Bant")listOf(100)else listOf(c.power,c.power+10,c.power-8,100).map{it.coerceIn(20,100)}.distinct()
-            val theta=atan2(c.direction.y,c.direction.x)
-            for(offset in listOf(0.0,-.003,.003)){
-                val d=V(cos(theta+offset),sin(theta+offset))
+        var attempts=0
+        fun check(c:Shot,power:Int,offset:Double){
+            if(expired()||attempts>=96)return
+            attempts++
+            val theta=atan2(c.direction.y,c.direction.x)+offset
+            val d=V(cos(theta),sin(theta))
+            val r=simulate(balls,d,power,deadlineNanos=deadline,expectedFirst=c.first)
+            if(!r.settled||r.firstHit!=c.first||r.pots.containsKey(0)||r.pots[c.target]!=c.pocket)return
+            if(c.target!=8&&r.pots.containsKey(8))return
+            val value=c.score-power*.035-abs(offset)*300
+            val prev=best
+            if(prev==null||value>prev.score)best=c.copy(direction=d,power=power,score=value)
+        }
+        for(c in ranked){
+            if(expired())return best
+            val prev=best
+            // Score can only decrease during validation, so lower-ranked
+            // candidates cannot displace this result.
+            if(prev!=null&&c.score<=prev.score)return prev
+            check(c,c.power,0.0)
+            if(best!=null&&c.kind=="Düz")return best
+        }
+        for(offset in listOf(0.0,-.003,.003,-.006,.006)){
+            for(c in ranked){
+                if(expired()||attempts>=96)return best
+                if(best?.let{c.score<=it.score}==true)continue
+                val powers=if(c.kind=="Bant")listOf(100)else listOf(c.power+10,c.power-8,100,c.power)
+                    .map{it.coerceIn(20,100)}.distinct()
                 for(power in powers){
-                    val r=simulate(balls,d,power)
-                    if(!r.settled||r.firstHit!=c.first||r.pots.containsKey(0)||r.pots[c.target]!=c.pocket)continue
-                    if(c.target!=8&&r.pots.containsKey(8))continue
-                    val value=c.score-power*.035-abs(offset)*300
-                    val previous=best
-                    if(previous==null||value>previous.score)best=c.copy(direction=d,power=power,score=value)
+                    if(offset==0.0&&power==c.power)continue
+                    check(c,power,offset)
+                    if(best?.let{it.kind=="Düz"}==true)return best
                 }
             }
         }

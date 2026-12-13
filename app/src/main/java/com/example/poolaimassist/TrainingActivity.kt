@@ -15,6 +15,7 @@ import com.example.poolaimassist.TrainingEngine.Shot
 /** Offline table. It never captures or sends input to another application. */
 class TrainingActivity:Activity(){
     private val executor=Executors.newSingleThreadExecutor()
+    private var pending:java.util.concurrent.Future<*>?=null
     private lateinit var board:Board
     private lateinit var status:TextView
     private lateinit var autoButton:Button
@@ -50,7 +51,7 @@ class TrainingActivity:Activity(){
         reset()
     }
     private fun reset(){
-        generation++;busy=false;continuous=false;autoButton.text="Oto oyna";shot=null;pull=0f
+        pending?.cancel(true);generation++;busy=false;continuous=false;autoButton.text="Oto oyna";shot=null;pull=0f
         val placed=mutableListOf(Ball(0,V(200.0,225.0)))
         for(id in listOf(1,2,3,4,5,6,8)){
             repeat(100){
@@ -71,32 +72,36 @@ class TrainingActivity:Activity(){
         busy=true;shot=null;status.text="Düz, bant ve kombinasyon vuruşları hesaplanıyor…"
         val initial=balls.toList()
         val g=++generation
-        executor.execute{
-            val choice=TrainingEngine.choose(initial)
+        pending=executor.submit{
+            val searchStarted=now
+            val choice=try{TrainingEngine.choose(initial,1200L)}catch(e:Exception){null}
             val result=choice?.let{TrainingEngine.simulate(initial,it.direction,it.power,true)}
+            val searchMs=now-searchStarted
             runOnUiThread{
                 if(g!=generation||isFinishing)return@runOnUiThread
                 if(choice==null||result==null){stopAuto("Bu model güvenilir vuruş bulamadı.");return@runOnUiThread}
                 shot=choice;pull=0f
-                status.text="${choice.kind} • Hedef: ${choice.target} • Cep: ${choice.pocket+1} • Güç: %${choice.power}"
+                status.text="${choice.kind} • Hedef: ${choice.target} • Cep: ${choice.pocket+1} • Güç: %${choice.power} • ${searchMs} ms"
                 val started=now
+                val pullMs=300L
+                val playbackMs=(result.frames.size*33.333).coerceIn(350.0,3000.0)
                 val animator=object:Runnable{
                     override fun run(){
                         if(g!=generation||isFinishing)return
                         val elapsed=now-started
-                        if(elapsed<550){
-                            pull=(elapsed/550f).coerceIn(0f,1f)
+                        if(elapsed<pullMs){
+                            pull=(elapsed/pullMs.toFloat()).coerceIn(0f,1f)
                             board.invalidate();board.postOnAnimation(this);return
                         }
                         shot=null
-                        val i=((elapsed-550)/33.333).toInt()
+                        val i=((elapsed-pullMs)/playbackMs*result.frames.size).toInt()
                         if(i<result.frames.size){
                             balls=result.frames[i];board.invalidate();board.postOnAnimation(this)
                         }else{
                             balls=result.balls;busy=false;board.invalidate()
                             status.text="${choice.kind} • %${choice.power} • Giren: ${result.pots.keys.joinToString()}"
                             if(continuous){
-                                board.postDelayed({if(g==generation&&continuous&&!busy)startShot()},500)
+                                board.postDelayed({if(g==generation&&continuous&&!busy)startShot()},250)
                             }
                         }
                     }
@@ -105,7 +110,7 @@ class TrainingActivity:Activity(){
             }
         }
     }
-    override fun onDestroy(){generation++;executor.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){generation++;pending?.cancel(true);executor.shutdownNow();super.onDestroy()}
     private inner class Board:View(this@TrainingActivity){
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas:Canvas){

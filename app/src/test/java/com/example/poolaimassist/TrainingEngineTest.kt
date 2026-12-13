@@ -32,4 +32,14 @@ class TrainingEngineTest {
         assertEquals(a.pots,b.pots)
         assertTrue(b.frames.isNotEmpty())
     }
+
+    @Test fun zeroBudgetDoesNotStartSearch(){
+        assertNull(TrainingEngine.choose(listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,170.0))),0L))
+    }
+    @Test fun expiredSimulationIsNotAcceptedAsSettled(){
+        val r=TrainingEngine.simulate(listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,170.0))),
+            V(0.0,-1.0),50,deadlineNanos=0L)
+        assertFalse(r.settled)
+        assertTrue(r.pots.isEmpty())
+    }
 }
