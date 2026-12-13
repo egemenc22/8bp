@@ -60,13 +60,13 @@ internal object LiveScene {
             val black=dark>total*.58&&saturated<total*.18
             if(black&&blackSeen)return null
             if(black)blackSeen=true
-            if(!black&&saturated<total*.20)continue
+            val uncertain=!black&&saturated<total*.20
             if(id==8)id++
             val n=if(black)8 else id++
             result.add(Ball(n,v))
             val stripe=whiteCount>total*.30
             val solid=whiteCount<total*.16
-            if(when(group){0->!black;1->!black&&solid;2->!black&&stripe;else->black})allowed.add(n)
+            if(!uncertain&&when(group){0->!black;1->!black&&solid;2->!black&&stripe;else->black})allowed.add(n)
         }
         if(result.size<2||allowed.isEmpty())return null
         return Scene(map,result,allowed)
@@ -75,7 +75,7 @@ internal object LiveScene {
 
 /** A single bounded worker. Plans are discarded immediately after scene changes. */
 internal class LivePlanner {
-    data class Plan(val shot:TrainingEngine.Shot,val segments:List<BankGeometry.Segment>)
+    data class Plan(val shot:TrainingEngine.Shot,val segments:List<BankGeometry.Segment>,val scene:LiveScene.Scene)
     private val worker=Executors.newSingleThreadExecutor()
     private var task:java.util.concurrent.Future<*>?=null
     private var scene:LiveScene.Scene?=null
@@ -93,7 +93,7 @@ internal class LivePlanner {
             attempted=true
             val g=generation
             task=worker.submit{
-                val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed)
+                val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false)
                 val computed=shot?.let{
                     val r=TrainingEngine.simulate(old.balls,it.direction,it.power,true,spin=it.spin)
                     if(!r.settled||r.firstHit!=it.first||r.pots.containsKey(0))null
@@ -113,7 +113,7 @@ internal class LivePlanner {
                                 }
                             }
                         }
-                        Plan(it,segments)
+                        Plan(it,segments,old)
                     }
                 }
                 synchronized(this){if(g==generation)plan=computed}

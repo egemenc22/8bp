@@ -38,6 +38,9 @@ class OverlayService : Service() {
     private var controlPanel: LinearLayout? = null
     @Volatile private var aimMode = 1
     @Volatile private var planGroup = -1
+    @Volatile private var callRule=ShotChecklist.CallRule.NONE
+    @Volatile private var confirmedPlan:LivePlanner.Plan?=null
+    @Volatile private var displayedPlan:LivePlanner.Plan?=null
     private val livePlanner=LivePlanner()
     private var table: TableGeometry? = null
     private var tableTime = 0L
@@ -80,7 +83,7 @@ class OverlayService : Service() {
     private fun processFrame(bitmap: Bitmap) {
         var sampled = bitmap
         val mode=aimMode
-        if(mode!=3)livePlanner.clear()
+        if(mode!=3){livePlanner.clear();confirmedPlan=null;displayedPlan=null}
         try {
             if (bitmap.width <= bitmap.height) {
                 livePlanner.clear()
@@ -144,14 +147,16 @@ class OverlayService : Service() {
             if(mode==3){
                 val scene=LiveScene.capture(pixels,w,h,bounds,ballCache,paths,planGroup)
                 val plan=livePlanner.offer(scene,now)
+                if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val label=when{
                     planGroup<0->"Plan: choose group"
                     scene==null->"Plan: waiting for stable table"
                     plan==null->"Plan: calculating / no verified shot"
-                    else->"Plan: ${plan.shot.kind}  %${plan.shot.power}  (simulation)"
+                    else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
                 }
-                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=segments,planLabel=label)
+                val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
+                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=segments,planLabel=label,planPocket=pocket)
                 return
             }
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
@@ -204,6 +209,8 @@ class OverlayService : Service() {
         val two=Button(this).apply { text="Cue"; minWidth=0; minimumWidth=0 }
         val three=Button(this).apply { text="Plan"; minWidth=0; minimumWidth=0 }
         val group=Button(this).apply { text="Group: select"; visibility=View.GONE }
+        val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
+        val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
         val dp=resources.displayMetrics.density
         val modeWidth=(66*dp).roundToInt()
         val modeHeight=(42*dp).roundToInt()
@@ -212,6 +219,14 @@ class OverlayService : Service() {
         modes.addView(three,LinearLayout.LayoutParams(modeWidth,modeHeight))
         panel.addView(modes)
         panel.addView(group,LinearLayout.LayoutParams(-1,-2))
+        panel.addView(call,LinearLayout.LayoutParams(-1,-2))
+        panel.addView(confirm,LinearLayout.LayoutParams(-1,-2))
+        call.setOnClickListener {
+            callRule=ShotChecklist.CallRule.values()[(callRule.ordinal+1)%3]
+            confirmedPlan=null
+            call.text=listOf("Cep: Kapali","Cep: Siyah","Cep: Her vurus")[callRule.ordinal]
+        }
+        confirm.setOnClickListener { confirmedPlan=displayedPlan }
         group.setOnClickListener {
             planGroup=(planGroup+1)%4
             group.text=listOf("Open table","Solids","Stripes","Black only")[planGroup]
@@ -223,6 +238,8 @@ class OverlayService : Service() {
             two.alpha=if(m==2)1f else .55f
             three.alpha=if(m==3)1f else .55f
             group.visibility=if(m==3)View.VISIBLE else View.GONE
+            call.visibility=group.visibility;confirm.visibility=group.visibility
+            confirmedPlan=null;displayedPlan=null
             one.isSelected=m==1;two.isSelected=m==2;three.isSelected=m==3
             livePlanner.clear()
             guide?.update(null,0,0)
@@ -269,7 +286,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null,val incoming:List<BankGeometry.Segment> = emptyList(),val planLabel:String?=null)
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null,val incoming:List<BankGeometry.Segment> = emptyList(),val planLabel:String?=null,val planPocket:Pair<Float,Float>?=null)
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -277,8 +294,8 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null, incoming:List<BankGeometry.Segment> = emptyList(),planLabel:String?=null) {
-        frame = Frame(paths, w, h, balls, table, incoming,planLabel)
+    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null, incoming:List<BankGeometry.Segment> = emptyList(),planLabel:String?=null,planPocket:Pair<Float,Float>?=null) {
+        frame = Frame(paths, w, h, balls, table, incoming,planLabel,planPocket)
         postInvalidate()
     }
 
@@ -294,6 +311,10 @@ private class ExtensionView(context: Context) : View(context) {
             paint.color=Color.rgb(80,235,160)
             paint.pathEffect=null
             for(seg in f.incoming)canvas.drawLine(seg.x1-origin[0],seg.y1-origin[1],seg.x2-origin[0],seg.y2-origin[1],paint)
+            f.planPocket?.let{p->
+                paint.color=Color.rgb(255,210,35)
+                canvas.drawCircle(p.first-origin[0],p.second-origin[1],max(10f,20*s),paint)
+            }
             paint.style=Paint.Style.FILL
             paint.textSize=max(16f,20*s)
             canvas.drawText(f.planLabel,table.left-origin[0]+24*s,table.top-origin[1]+28*s,paint)

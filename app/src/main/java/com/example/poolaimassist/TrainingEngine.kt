@@ -281,7 +281,7 @@ internal object TrainingEngine {
         val pocketRisk=pockets.minOf{(it-cue.p).len()}
         return best-(if(pocketRisk<3*R)6.0 else 0.0)
     }
-    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT,allowed:Set<Int>?=null):Shot?{
+    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT,allowed:Set<Int>?=null,allowSpin:Boolean=true):Shot?{
         if(budgetMs<=0)return null
         val deadline=System.nanoTime()+budgetMs.coerceAtMost(5000L)*1_000_000L
         fun expired()=Thread.currentThread().isInterrupted||System.nanoTime()>=deadline
@@ -359,22 +359,23 @@ internal object TrainingEngine {
         }
         // Reserve part of the time for checking sensitivity once a pot exists.
         val nominalDeadline=deadline-budgetMs.coerceAtMost(5000L)*350_000L
+        val searchDeadline=deadline-budgetMs.coerceAtMost(5000L)*180_000L
         for(c in ranked){
-            if(expired()||(successes.isNotEmpty()&&(successes.size>=6||System.nanoTime()>=nominalDeadline)))break
+            if(expired()||System.nanoTime()>=searchDeadline||(successes.isNotEmpty()&&(successes.size>=6||System.nanoTime()>=nominalDeadline)))break
             check(c,c.power,0.0)
         }
         if(successes.isEmpty()){
             search@ for(offset in listOf(0.0,-.003,.003,-.006,.006)){
                 for(c in ranked){
-                    if(expired()||attempts>=64||successes.size>=4)break@search
+                    if(expired()||System.nanoTime()>=searchDeadline||attempts>=64||successes.size>=4)break@search
                     val powers=if(c.kind.contains("Bant"))listOf(100)else listOf(c.power+10,c.power-8,100,c.power)
                         .map{it.coerceIn(20,100)}.distinct()
                     for(power in powers){
                         if(offset==0.0&&power==c.power)continue
                         check(c,power,offset)
-                        if(successes.isEmpty()&&offset==0.0&&c.kind=="Düz")
+                        if(allowSpin&&successes.isEmpty()&&offset==0.0&&c.kind=="Düz")
                             check(c,power,offset,Spin(top=-.45))
-                        if(successes.isNotEmpty()&&System.nanoTime()>=nominalDeadline)break@search
+                        if(System.nanoTime()>=searchDeadline||(successes.isNotEmpty()&&System.nanoTime()>=nominalDeadline))break@search
                     }
                 }
             }

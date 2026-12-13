@@ -17,4 +17,17 @@ class LiveSceneTest {
             TrainingEngine.Ball(1,V(450.0,170.0)))
         assertNull(TrainingEngine.choose(balls,allowed=emptySet()))
     }
+
+    @Test fun pocketRulesAndSafetyAreExplicit(){
+        assertFalse(ShotChecklist.needsCall(ShotChecklist.CallRule.NONE,8,1))
+        assertTrue(ShotChecklist.needsCall(ShotChecklist.CallRule.BLACK,8,1))
+        assertFalse(ShotChecklist.needsCall(ShotChecklist.CallRule.BLACK,1,1))
+        assertTrue(ShotChecklist.needsCall(ShotChecklist.CallRule.ALL,1,5))
+        assertFalse(ShotChecklist.needsCall(ShotChecklist.CallRule.ALL,1,-1))
+    }
+    @Test fun aimDifferenceWrapsAcrossHalfTurn(){
+        val a=Math.toRadians(179.0);val b=Math.toRadians(-179.0)
+        val error=ShotChecklist.difference(V(kotlin.math.cos(a),kotlin.math.sin(a)),V(kotlin.math.cos(b),kotlin.math.sin(b)))
+        assertEquals(2.0,error,1e-8)
+    }
 }
