@@ -89,4 +89,27 @@ class TrainingEngineTest {
         assertEquals(1,r.firstHit)
         assertTrue(r.pots.containsKey(2))
     }
+
+    @Test fun initiallySlidingSphereReachesFiveSeventhsSpeed(){
+        val m=TrainingEngine.cloth(V(700.0,0.0),V(0.0,0.0),700.0/(3.5*240.0))
+        assertEquals(500.0,m.v.x,1e-8)
+        assertEquals(m.v.x,m.roll.x,1e-8)
+    }
+    @Test fun rollingBallUsesRollingResistance(){
+        val m=TrainingEngine.cloth(V(100.0,0.0),V(100.0,0.0),.1)
+        assertEquals(90.0,m.v.x,1e-8)
+        assertEquals(m.v.x,m.roll.x,1e-8)
+    }
+    @Test fun slidingFrictionReducesTotalKineticEnergy(){
+        val v=V(300.0,100.0);val roll=V(0.0,0.0)
+        val m=TrainingEngine.cloth(v,roll,.1)
+        fun energy(a:V,b:V)=a.dot(a)+.4*b.dot(b)
+        assertTrue(energy(m.v,m.roll)<energy(v,roll))
+        assertTrue((m.v-m.roll).len()<(v-roll).len())
+    }
+    @Test fun rollingMotionStopsWithoutReversal(){
+        val m=TrainingEngine.cloth(V(2.0,0.0),V(2.0,0.0),.1)
+        assertEquals(V(0.0,0.0),m.v)
+        assertEquals(m.v,m.roll)
+    }
 }

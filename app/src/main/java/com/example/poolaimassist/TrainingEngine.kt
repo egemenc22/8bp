@@ -8,7 +8,8 @@ internal object TrainingEngine {
     const val H=450.0
     const val R=14.0
     const val DT=1.0/240.0
-    private const val FRICTION=100.0
+    private const val FRICTION=100.0 // provisional rolling deceleration, table units/s²
+    private const val SLIDING_FRICTION=240.0 // provisional sliding deceleration
     private const val CUSHION=.85
     private const val SPEED=1200.0
     private const val BALL_RESTITUTION=.97
@@ -27,7 +28,9 @@ internal object TrainingEngine {
         val verifiedVariants:Int=0,val testedVariants:Int=0)
     data class Result(val balls:List<Ball>,val pots:Map<Int,Int>,val firstHit:Int?,
         val frames:List<List<Ball>>,val settled:Boolean)
-    private data class Body(val id:Int,var p:V,var v:V=V(0.0,0.0),var active:Boolean=true)
+    private data class Body(val id:Int,var p:V,var v:V=V(0.0,0.0),var active:Boolean=true,
+        var roll:V=V(0.0,0.0))
+    internal data class Motion(val v:V,val roll:V)
     val pockets=listOf(V(R,R),V(W/2,R),V(W-R,R),V(R,H-R),V(W/2,H-R),V(W-R,H-R))
     private fun inside(v:V)=v.x in R..W-R&&v.y in R..H-R
     private fun distance(p:V,a:V,b:V):Double{
@@ -54,6 +57,35 @@ internal object TrainingEngine {
     internal fun slow(v:V,dt:Double):V {
         val speed=v.len()
         return if(speed<=FRICTION*dt)V(0.0,0.0)else v*(1-FRICTION*dt/speed)
+    }
+
+    /** roll is the horizontal velocity equivalent of angular velocity:
+     * at pure rolling roll == v. For a uniform solid sphere I=2mr²/5,
+     * cloth friction changes roll 2.5 times as fast as translation.
+     * Spin about the vertical axis is intentionally not modeled here.
+     */
+    internal fun cloth(v:V,roll:V,dt:Double):Motion {
+        if(dt<=0.0)return Motion(v,roll)
+        val slip=v-roll
+        val slipSpeed=slip.len()
+        if(slipSpeed<=EPS){
+            val next=slow(v,dt)
+            return Motion(next,next)
+        }
+        val direction=slip*(1/slipSpeed)
+        val transition=slipSpeed/(3.5*SLIDING_FRICTION)
+        val t=min(dt,transition)
+        val dv=direction*(SLIDING_FRICTION*t)
+        val nextV=v-dv
+        val nextRoll=roll+dv*2.5
+        if(dt<transition)return Motion(nextV,nextRoll)
+        val rolled=slow(nextV,dt-transition)
+        return Motion(rolled,rolled)
+    }
+    private fun clothStep(b:Body,dt:Double){
+        if(b.v.x==0.0&&b.v.y==0.0&&b.roll.x==0.0&&b.roll.y==0.0)return
+        val m=cloth(b.v,b.roll,dt)
+        b.v=m.v;b.roll=m.roll
     }
 
     /** Continuous equal-radius contact under constant relative velocity. */
@@ -97,7 +129,7 @@ internal object TrainingEngine {
             // Midpoint friction integration: velocities used during this step
             // approximate the mean velocity over the interval. Moving contacts
             // are resolved in chronological order within that interval.
-            for(b in bodies)if(b.active)b.v=slow(b.v,DT*.5)
+            for(b in bodies)if(b.active)clothStep(b,DT*.5)
             var remaining=DT
             var events=0
             while(remaining>EPS&&events<24){
@@ -156,10 +188,10 @@ internal object TrainingEngine {
             // A dense, unresolved contact cluster must not be presented as
             // a validated shot. Never silently advance through other balls.
             if(remaining>EPS&&events>=24)break
-            for(b in bodies)if(b.active)b.v=slow(b.v,DT*.5)
+            for(b in bodies)if(b.active)clothStep(b,DT*.5)
             if(expectedFirst!=null&&(pots.containsKey(0)||(firstHit!=null&&firstHit!=expectedFirst)))break
             if(record&&tick%8==7)frames.add(snapshot())
-            if(bodies.none{it.active&&it.v.len()>.01}){settled=true;break}
+            if(bodies.none{it.active&&(it.v.len()>.01||it.roll.len()>.01)}){settled=true;break}
         }
         val end=snapshot()
         if(record)frames.add(end)
@@ -215,7 +247,11 @@ internal object TrainingEngine {
             val objectTravel=path.zipWithNext().sumOf{(a,b)->(b-a).len()}+
                 tail.zipWithNext().sumOf{(a,b)->(b-a).len()}
             val cueTravel=(ghost-cue.p).len()
-            val speed=sqrt(2*FRICTION*(cueTravel+objectTravel/(transfer*transfer)))
+            // A centre-ball stroke initially slides. Estimate required speed
+            // conservatively; the simulation validates the final power.
+            val slideRangeFactor=(5.0/7)*(5.0/7)+
+                (2*FRICTION/SLIDING_FRICTION)*(1/3.5)*(6.0/7)
+            val speed=sqrt(2*FRICTION*(cueTravel+objectTravel/(transfer*transfer))/slideRangeFactor)
             val power=if(kind=="Bant")100 else (speed/SPEED*100+8).roundToInt().coerceIn(20,100)
             val rank=transfer*100-(cueTravel+objectTravel)*.025-(if(kind=="Bant")12 else if(kind=="Kombinasyon")18 else 0)
             candidates.add(Shot(kind,first.id,target.id,pi,dir,power,listOf(cue.p,ghost)+path+tail,rank))
