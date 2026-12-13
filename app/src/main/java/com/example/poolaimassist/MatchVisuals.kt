@@ -26,7 +26,7 @@ internal object MatchVisuals {
         val first=sorted[0]
         if(error(palette[first])>.065||error(palette[sorted[1]])-error(palette[first])<.008)return null
         if(first==0&&whiteFraction>.22)return 9
-        if(first==0&&whiteFraction in .15.. .22)return null
+        if(first==0&&whiteFraction in 0.15..0.22)return null
         return first+1
     }
     /** The visible left power gauge must be present before a stroke is proposed. */

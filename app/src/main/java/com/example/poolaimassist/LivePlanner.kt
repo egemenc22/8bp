@@ -26,7 +26,7 @@ internal object LiveScene {
     // rule selection, not a claim that HUD/turn state has been recognized.
     fun capture(p:IntArray,w:Int,h:Int,t:TableGeometry,balls:List<BallDot>,paths:AimPaths,group:Int,lowest:Int?=null):Scene?{
         if(!paths.whiteX.isFinite()||!paths.whiteY.isFinite()||t.radius<=0||p.size!=w*h)return null
-        if(group !in 0..4||(group==4&&lowest !in 1..9))return null
+        if(group !in 0..4||(group==4&&(lowest==null||lowest !in 1..9)))return null
         val map=Mapping(t)
         if(!map.sx.isFinite()||!map.sy.isFinite()||abs(map.sx/map.sy-1)>.08)return null
         if(abs(t.radius*(map.sx+map.sy)/2-TrainingEngine.R)>2.0)return null

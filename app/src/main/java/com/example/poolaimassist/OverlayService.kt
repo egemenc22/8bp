@@ -37,7 +37,7 @@ class OverlayService : Service() {
     private var guide: ExtensionView? = null
     private var controlPanel: LinearLayout? = null
     @Volatile private var aimMode = 1
-    @Volatile private var planGroup = -1
+    @Volatile private var planGroup = 4
     private var autoGroup:Int?=null
     private var autoGroupCandidate:Int?=null
     private var autoGroupFrames=0
@@ -178,7 +178,7 @@ class OverlayService : Service() {
                     else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
                 }
                 val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
-                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=if(armed)emptyList() else segments,planLabel=if(armed)touch.status else label,planPocket=if(armed)null else pocket)
+                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=if(armed)emptyList() else segments,planLabel=if(armed)null else label,planPocket=if(armed)null else pocket)
                 return
             }
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
@@ -230,7 +230,7 @@ class OverlayService : Service() {
         val one=Button(this).apply { text="Auto"; minWidth=0; minimumWidth=0 }
         val two=Button(this).apply { text="Cue"; minWidth=0; minimumWidth=0 }
         val three=Button(this).apply { text="Plan"; minWidth=0; minimumWidth=0 }
-        val group=Button(this).apply { text="Group: select"; visibility=View.GONE }
+        val group=Button(this).apply { text="Auto group"; visibility=View.GONE }
         val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
         val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
         val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE }
@@ -246,9 +246,17 @@ class OverlayService : Service() {
         panel.addView(call,LinearLayout.LayoutParams(-1,-2))
         panel.addView(confirm,LinearLayout.LayoutParams(-1,-2))
         panel.addView(autoPlay,LinearLayout.LayoutParams(-1,-2))
+        fun compact(on:Boolean){
+            button.visibility=View.VISIBLE
+            modes.visibility=if(on)View.GONE else View.VISIBLE
+            group.visibility=if(on||aimMode!=3)View.GONE else View.VISIBLE
+            call.visibility=group.visibility;confirm.visibility=group.visibility
+            autoPlay.visibility=if(aimMode==3)View.VISIBLE else View.GONE
+        }
         autoPlay.setOnClickListener{
             touch.arm(!touch.isArmed())
             autoPlay.text=if(touch.isArmed())"Oto vur: acik" else "Oto vur: kapali"
+            compact(touch.isArmed())
         }
         call.setOnClickListener {
             touch.arm(false)
@@ -288,7 +296,7 @@ class OverlayService : Service() {
         )
         controls.gravity = Gravity.TOP or Gravity.START
         controls.x = 24
-        controls.y = 120
+        controls.y = 0
         wm.addView(panel, controls)
     }
 
