@@ -21,7 +21,8 @@ internal object TrainingEngine {
     }
     data class Ball(val id:Int,val p:V)
     data class Shot(val kind:String,val first:Int,val target:Int,val pocket:Int,
-        val direction:V,val power:Int,val path:List<V>,val score:Double)
+        val direction:V,val power:Int,val path:List<V>,val score:Double,
+        val verifiedVariants:Int=0,val testedVariants:Int=0)
     data class Result(val balls:List<Ball>,val pots:Map<Int,Int>,val firstHit:Int?,
         val frames:List<List<Ball>>,val settled:Boolean)
     private data class Body(val id:Int,var p:V,var v:V=V(0.0,0.0),var active:Boolean=true)
@@ -110,6 +111,28 @@ internal object TrainingEngine {
         return Result(end,pots,firstHit,frames,settled)
     }
 
+    /** A cheap one-ply estimate of the best available next straight shot. */
+    fun nextPosition(balls:List<Ball>):Double{
+        val cue=balls.firstOrNull{it.id==0}?:return -30.0
+        val objects=balls.filter{it.id!=0}
+        if(objects.isEmpty())return 20.0
+        val legal=if(objects.any{it.id!=8})objects.filter{it.id!=8}else objects
+        var best=0.0
+        for(b in legal)for(p in pockets){
+            val out=(p-b.p).unit()?:continue
+            val ghost=b.p-out*(2*R)
+            if(!inside(ghost))continue
+            val incoming=(ghost-cue.p).unit()?:continue
+            val transfer=incoming.dot(out)
+            if(transfer<.35)continue
+            if(!clear(listOf(cue.p,ghost),balls,setOf(0,b.id)))continue
+            if(!clear(listOf(b.p,p),balls,setOf(0,b.id)))continue
+            val length=(ghost-cue.p).len()+(p-b.p).len()
+            best=max(best,transfer*18-length*.009)
+        }
+        val pocketRisk=pockets.minOf{(it-cue.p).len()}
+        return best-(if(pocketRisk<3*R)6.0 else 0.0)
+    }
     fun choose(balls:List<Ball>,budgetMs:Long=1200L):Shot?{
         if(budgetMs<=0)return null
         val deadline=System.nanoTime()+budgetMs.coerceAtMost(5000L)*1_000_000L
@@ -157,43 +180,83 @@ internal object TrainingEngine {
                 propose(first,target,pi,listOf(first.p,hit),listOf(target.p,pocket),"Kombinasyon")
             }
         }
-        // Breadth before depth: try each promising baseline before spending
-        // time on small offsets. Return the best validated shot at the deadline.
+        // Stage 1: collect nominal successes. Stage 2: compare sensitivity
+        // to small angle and power errors, always respecting the time budget.
         val ranked=candidates.sortedByDescending{it.score}.take(24)
-        var best:Shot?=null
+        val successes=ArrayList<Shot>()
         var attempts=0
+        fun valid(c:Shot,r:Result)=r.settled&&r.firstHit==c.first&&
+            !r.pots.containsKey(0)&&r.pots[c.target]==c.pocket&&
+            (c.target==8||!r.pots.containsKey(8))
         fun check(c:Shot,power:Int,offset:Double){
-            if(expired()||attempts>=96)return
+            if(expired()||attempts>=64||successes.size>=8)return
             attempts++
             val theta=atan2(c.direction.y,c.direction.x)+offset
             val d=V(cos(theta),sin(theta))
             val r=simulate(balls,d,power,deadlineNanos=deadline,expectedFirst=c.first)
-            if(!r.settled||r.firstHit!=c.first||r.pots.containsKey(0)||r.pots[c.target]!=c.pocket)return
-            if(c.target!=8&&r.pots.containsKey(8))return
-            val value=c.score-power*.035-abs(offset)*300
-            val prev=best
-            if(prev==null||value>prev.score)best=c.copy(direction=d,power=power,score=value)
+            if(!valid(c,r))return
+            val value=c.score-power*.035-abs(offset)*300+nextPosition(r.balls)
+            successes.add(c.copy(direction=d,power=power,score=value))
         }
+        // Reserve part of the time for checking sensitivity once a pot exists.
+        val nominalDeadline=deadline-budgetMs.coerceAtMost(5000L)*350_000L
         for(c in ranked){
-            if(expired())return best
-            val prev=best
-            // Score can only decrease during validation, so lower-ranked
-            // candidates cannot displace this result.
-            if(prev!=null&&c.score<=prev.score)return prev
+            if(expired()||(successes.isNotEmpty()&&(successes.size>=6||System.nanoTime()>=nominalDeadline)))break
             check(c,c.power,0.0)
-            if(best!=null&&c.kind=="Düz")return best
         }
-        for(offset in listOf(0.0,-.003,.003,-.006,.006)){
-            for(c in ranked){
-                if(expired()||attempts>=96)return best
-                if(best?.let{c.score<=it.score}==true)continue
-                val powers=if(c.kind=="Bant")listOf(100)else listOf(c.power+10,c.power-8,100,c.power)
-                    .map{it.coerceIn(20,100)}.distinct()
-                for(power in powers){
-                    if(offset==0.0&&power==c.power)continue
-                    check(c,power,offset)
-                    if(best?.let{it.kind=="Düz"}==true)return best
+        if(successes.isEmpty()){
+            search@ for(offset in listOf(0.0,-.003,.003,-.006,.006)){
+                for(c in ranked){
+                    if(expired()||attempts>=64||successes.size>=4)break@search
+                    val powers=if(c.kind=="Bant")listOf(100)else listOf(c.power+10,c.power-8,100,c.power)
+                        .map{it.coerceIn(20,100)}.distinct()
+                    for(power in powers){
+                        if(offset==0.0&&power==c.power)continue
+                        check(c,power,offset)
+                        if(successes.isNotEmpty()&&System.nanoTime()>=nominalDeadline)break@search
+                    }
                 }
+            }
+        }
+        val shortlist=successes.sortedByDescending{it.score}
+            .distinctBy{Triple(it.first,it.target,it.pocket)}.take(4)
+        var best=shortlist.firstOrNull()
+        var robustBest:Shot?=null
+        for(c in shortlist){
+            if(expired())break
+            val theta=atan2(c.direction.y,c.direction.x)
+            val variants=listOf(-.0035 to c.power,.0035 to c.power,
+                0.0 to (c.power-3).coerceAtLeast(1),0.0 to (c.power+3).coerceAtMost(100))
+                .filterNot{it.first==0.0&&it.second==c.power}
+            var passed=0;var tested=0
+            for((offset,power) in variants){
+                if(expired())break
+                val d=V(cos(theta+offset),sin(theta+offset))
+                val r=simulate(balls,d,power,deadlineNanos=deadline,expectedFirst=c.first)
+                if(expired()&&!r.settled)break
+                tested++
+                if(valid(c,r))passed++
+            }
+            if(tested==0)continue
+            // Untested variants never count as successes. Prioritize stability
+            // over a narrow, nominally perfect path.
+            val adjusted=c.copy(score=c.score+40.0*passed/variants.size-12.0*(tested-passed),
+                verifiedVariants=passed,testedVariants=tested)
+            if(robustBest==null||adjusted.score>robustBest.score)robustBest=adjusted
+        }
+        best=robustBest?:best
+        if(best!=null)return best
+        // Standalone practice fallback: only a validated legal contact with
+        // no scratch or premature black pot. No guarantee of opponent safety.
+        for(b in legal.sortedBy{(it.p-cue.p).len()}){
+            if(expired())break
+            val dir=(b.p-cue.p).unit()?:continue
+            if(!clear(listOf(cue.p,b.p-dir*(2*R)),balls,setOf(0,b.id)))continue
+            for(power in listOf(25,40)){
+                if(expired())break
+                val r=simulate(balls,dir,power,deadlineNanos=deadline,expectedFirst=b.id)
+                if(r.settled&&r.firstHit==b.id&&r.pots.isEmpty())
+                    return Shot("Emniyet",b.id,b.id,-1,dir,power,listOf(cue.p,b.p),-100.0)
             }
         }
         return best

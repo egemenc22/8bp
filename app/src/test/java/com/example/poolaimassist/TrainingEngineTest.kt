@@ -42,4 +42,17 @@ class TrainingEngineTest {
         assertFalse(r.settled)
         assertTrue(r.pots.isEmpty())
     }
+
+    @Test fun positionEvaluationRewardsClearNextShot(){
+        val clear=listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,170.0)))
+        assertTrue(TrainingEngine.nextPosition(clear)>0)
+        assertTrue(TrainingEngine.nextPosition(clear.filter{it.id!=0})<0)
+    }
+    @Test fun robustnessCountsAreBounded(){
+        val balls=listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,170.0)))
+        val s=TrainingEngine.choose(balls,2000L)!!
+        assertTrue(s.testedVariants in 0..4)
+        assertTrue(s.verifiedVariants in 0..s.testedVariants)
+        assertTrue(TrainingEngine.simulate(balls,s.direction,s.power).pots.containsKey(1))
+    }
 }

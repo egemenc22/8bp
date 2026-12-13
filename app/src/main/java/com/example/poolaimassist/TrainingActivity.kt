@@ -83,7 +83,9 @@ class TrainingActivity:Activity(){
                 if(g!=generation||isFinishing)return@runOnUiThread
                 if(choice==null||result==null){stopAuto("Bu model güvenilir vuruş bulamadı.");return@runOnUiThread}
                 shot=choice;pull=0f;showCue=true
-                status.text="${choice.kind} • Hedef: ${choice.target} • Cep: ${choice.pocket+1} • Güç: %${choice.power} • ${searchMs} ms"
+                val pocketLabel=if(choice.pocket>=0)" • Cep: ${choice.pocket+1}" else ""
+                val stability=if(choice.testedVariants>0)" • Tolerans: ${choice.verifiedVariants}/${choice.testedVariants}" else ""
+                status.text="${choice.kind} • Hedef: ${choice.target}$pocketLabel • Güç: %${choice.power}$stability • ${searchMs} ms"
                 val started=now
                 val fromAngle=aimAngle
                 val targetAngle=atan2(choice.direction.y,choice.direction.x)
@@ -121,8 +123,9 @@ class TrainingActivity:Activity(){
                             balls=result.frames[i];board.invalidate();board.postOnAnimation(this)
                         }else{
                             balls=result.balls;busy=false;showCue=true;pull=0f;board.invalidate()
-                            status.text="${choice.kind} • %${choice.power} • Giren: ${result.pots.keys.joinToString()}"
-                            if(continuous){
+                            status.text="${choice.kind} • %${choice.power} • Giren: ${result.pots.keys.joinToString().ifEmpty{ "Yok" }}"
+                            if(choice.kind=="Emniyet"){stopAuto("Emniyet vuruşu tamamlandı.")}
+                            else if(continuous){
                                 board.postDelayed({if(g==generation&&continuous&&!busy)startShot()},Random.nextLong(240L,501L))
                             }
                         }
