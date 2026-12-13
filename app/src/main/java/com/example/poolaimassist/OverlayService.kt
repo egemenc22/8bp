@@ -42,6 +42,7 @@ class OverlayService : Service() {
     @Volatile private var confirmedPlan:LivePlanner.Plan?=null
     @Volatile private var displayedPlan:LivePlanner.Plan?=null
     private val livePlanner=LivePlanner()
+    private val touch=MatchTouchController()
     private var table: TableGeometry? = null
     private var tableTime = 0L
     private var ballTime = 0L
@@ -83,10 +84,10 @@ class OverlayService : Service() {
     private fun processFrame(bitmap: Bitmap) {
         var sampled = bitmap
         val mode=aimMode
-        if(mode!=3){livePlanner.clear();confirmedPlan=null;displayedPlan=null}
+        if(mode!=3){livePlanner.clear();confirmedPlan=null;displayedPlan=null;touch.invalidate()}
         try {
             if (bitmap.width <= bitmap.height) {
-                livePlanner.clear()
+                touch.invalidate();livePlanner.clear()
                 guide?.update(null, 0, 0)
                 return
             }
@@ -114,7 +115,7 @@ class OverlayService : Service() {
                 if(old!=table){ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()}
             }
             val bounds=table
-            if(bounds==null){livePlanner.clear();previous=null;guide?.update(null,0,0);return}
+            if(bounds==null){touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return}
             // Check cached ball interiors on every captured frame. Small
             // overlaid line changes are ignored; widespread changes invalidate
             // the old geometry immediately. Heavy scans remain rate-limited.
@@ -129,7 +130,7 @@ class OverlayService : Service() {
                 ballTime=android.os.SystemClock.elapsedRealtime()
             }else if(changed){
                 // Do not show a trajectory using ball positions from before a shot.
-                livePlanner.clear();previous=null;guide?.update(null,0,0);return
+                touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
             }
             // Auto: measured game guide is the highest-confidence observation.
             // If it disappears, use the independently measured cue shaft.
@@ -137,7 +138,7 @@ class OverlayService : Service() {
             val noGuide=if(guided==null) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
             val detected=guided ?: noGuide?.paths
             if(detected==null){
-                livePlanner.clear();previous=null;guide?.update(null,0,0);return
+                touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
             }
             // Do not rotate the measured guideline towards an earlier frame.
             val paths=detected
@@ -148,6 +149,7 @@ class OverlayService : Service() {
                 val scene=LiveScene.capture(pixels,w,h,bounds,ballCache,paths,planGroup)
                 val plan=livePlanner.offer(scene,now)
                 if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
+                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,MatchTouchController.ownTurn(pixels,w,h)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val label=when{
                     planGroup<0->"Plan: choose group"
@@ -156,7 +158,7 @@ class OverlayService : Service() {
                     else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
                 }
                 val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
-                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=segments,planLabel=label,planPocket=pocket)
+                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=segments,planLabel=if(touch.isArmed())touch.status else label,planPocket=pocket)
                 return
             }
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
@@ -171,7 +173,7 @@ class OverlayService : Service() {
             if(mode==aimMode)guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
-            livePlanner.clear();previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
+            touch.invalidate();livePlanner.clear();previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
         } finally {
             if (sampled !== bitmap && !sampled.isRecycled) sampled.recycle()
@@ -211,6 +213,7 @@ class OverlayService : Service() {
         val group=Button(this).apply { text="Group: select"; visibility=View.GONE }
         val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
         val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
+        val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE }
         val dp=resources.displayMetrics.density
         val modeWidth=(66*dp).roundToInt()
         val modeHeight=(42*dp).roundToInt()
@@ -221,6 +224,11 @@ class OverlayService : Service() {
         panel.addView(group,LinearLayout.LayoutParams(-1,-2))
         panel.addView(call,LinearLayout.LayoutParams(-1,-2))
         panel.addView(confirm,LinearLayout.LayoutParams(-1,-2))
+        panel.addView(autoPlay,LinearLayout.LayoutParams(-1,-2))
+        autoPlay.setOnClickListener{
+            touch.arm(!touch.isArmed())
+            autoPlay.text=if(touch.isArmed())"Oto vur: acik" else "Oto vur: kapali"
+        }
         call.setOnClickListener {
             callRule=ShotChecklist.CallRule.values()[(callRule.ordinal+1)%3]
             confirmedPlan=null
@@ -238,7 +246,8 @@ class OverlayService : Service() {
             two.alpha=if(m==2)1f else .55f
             three.alpha=if(m==3)1f else .55f
             group.visibility=if(m==3)View.VISIBLE else View.GONE
-            call.visibility=group.visibility;confirm.visibility=group.visibility
+            call.visibility=group.visibility;confirm.visibility=group.visibility;autoPlay.visibility=group.visibility
+            touch.arm(false);autoPlay.text="Oto vur: kapali"
             confirmedPlan=null;displayedPlan=null
             one.isSelected=m==1;two.isSelected=m==2;three.isSelected=m==3
             livePlanner.clear()
@@ -275,6 +284,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         capture?.stop()
         capture = null
+        touch.arm(false)
         livePlanner.close()
         guide?.let { runCatching { windowManager?.removeView(it) } }
         controlPanel?.let { runCatching { windowManager?.removeView(it) } }

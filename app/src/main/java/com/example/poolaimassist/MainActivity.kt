@@ -68,6 +68,10 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { requestOverlayPermission() }
         }
         root.addView(overlayPermBtn)
+        root.addView(Button(this).apply {
+            text="Deneysel dokunmatik kontrol izni"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        })
 
         val startBtn = Button(this).apply {
             text = "Start Line Extender"
