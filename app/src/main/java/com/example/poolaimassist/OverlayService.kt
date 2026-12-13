@@ -87,6 +87,9 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun frameStatus(message:String){
+        if(aimMode==3&&touch.isArmed())autoButton?.post{autoButton?.text=message}
+    }
     private fun processFrame(bitmap: Bitmap) {
         var sampled = bitmap
         val mode=aimMode
@@ -122,7 +125,7 @@ class OverlayService : Service() {
                 if(old!=table){ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()}
             }
             val bounds=table
-            if(bounds==null){touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return}
+            if(bounds==null){frameStatus("Oto: masa bulunamadi");touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return}
             // Check cached ball interiors on every captured frame. Small
             // overlaid line changes are ignored; widespread changes invalidate
             // the old geometry immediately. Heavy scans remain rate-limited.
@@ -145,6 +148,7 @@ class OverlayService : Service() {
             val noGuide=if(guided==null) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
             val detected=guided ?: noGuide?.paths
             if(detected==null){
+                frameStatus("Oto: beyaz top / nisan bulunamadi")
                 touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
             }
             // Do not rotate the measured guideline towards an earlier frame.
@@ -165,7 +169,7 @@ class OverlayService : Service() {
                     else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup,if(nine)hud.lowest else null)
                 val plan=livePlanner.offer(scene,now)
                 if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
-                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds)) else null,callRule)
+                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds),FineAim.detect(pixels,w,h)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val armed=touch.isArmed()
                 val diagnostic=when{

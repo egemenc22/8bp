@@ -8,7 +8,7 @@ import kotlin.math.*
 internal class MatchTouchController {
     data class Observation(val plan:LivePlanner.Plan,val paths:AimPaths,
         val table:TableGeometry,val scene:LiveScene.Scene,val sx:Float,val sy:Float,
-        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean,val knownOtherTurn:Boolean=false,val slider:MatchVisuals.Slider?=null,val pocketMarks:List<Int> = emptyList())
+        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean,val knownOtherTurn:Boolean=false,val slider:MatchVisuals.Slider?=null,val pocketMarks:List<Int> = emptyList(),val wheel:FineAim.Wheel?=null)
     private enum class Phase { IDLE,CALL,AIM,WAIT,SHOT }
     @Volatile private var enabled=false
     @Volatile private var generation=0
@@ -24,6 +24,9 @@ internal class MatchTouchController {
     private var previousError:Double?=null
     private var previousStep=0.0
     private var gain=1.0
+    private var fine=FineAim.Response()
+    private var fineError:Double?=null
+    private var finePixels=0.0
     private var resumeAt=0L
     private val shotCycle=ShotCycle()
     private var shotAt=0L
@@ -48,7 +51,7 @@ internal class MatchTouchController {
     }
     private fun reset(){
         observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false;calledRule=null;callBefore=null;callDeadline=0L
-        stableAim=0;corrections=0;previousError=null;previousStep=0.0;gain=1.0
+        stableAim=0;corrections=0;previousError=null;previousStep=0.0;gain=1.0;fine=FineAim.Response();fineError=null;finePixels=0.0
         resumeAt=0L;shotScene=null;shotCycle.clear()
     }
     @Synchronized private fun permitted(g:Int,old:Observation):Boolean{
@@ -75,7 +78,7 @@ internal class MatchTouchController {
         if(phase==Phase.SHOT&&busy)return
         if(plan!==o.plan){
             if(busy)return
-            plan=o.plan;called=false;callBefore=null;callDeadline=0L;corrections=0;stableAim=0;previousError=null;gain=1.0;phase=Phase.CALL
+            plan=o.plan;called=false;callBefore=null;callDeadline=0L;corrections=0;stableAim=0;previousError=null;gain=1.0;fineError=null;phase=Phase.CALL
         }
         if(busy||o.now<resumeAt)return
         if(calledRule!=rule){called=false;calledRule=rule;callBefore=null;stableAim=0}
@@ -104,6 +107,8 @@ internal class MatchTouchController {
         phase=Phase.AIM
         val error=ShotChecklist.angleError(o.paths,o.plan)
         if(error==null){stableAim=0;status="Oto: aci olculuyor";return}
+        fineError?.let{fine.observe(it,error,finePixels)}
+        fineError=null
         val prev=previousError
         if(prev!=null&&abs(previousStep)>.15){
             val actual=ShotChecklist.difference(TrainingEngine.V(cos(Math.toRadians(error)),sin(Math.toRadians(error))),
@@ -113,7 +118,18 @@ internal class MatchTouchController {
         }
         if(abs(error)>.25){
             stableAim=0
-            if(corrections++>=14){fail("Oto: aci kalibrasyonu basarisiz");return}
+            if(corrections++>=22){fail("Oto: aci kalibrasyonu basarisiz");return}
+            val wheel=o.wheel
+            if(wheel!=null&&abs(error)<=8.0&&fine.misses<3){
+                val drag=fine.pixels(error)*o.w/1536.0
+                val path=wheel.stroke(drag)
+                finePixels=(path.last().second-path.first().second)*1536.0/o.w
+                fineError=error
+                send(transport,o,path.map{Pair(it.first*o.sx,it.second*o.sy)},160L){
+                    resumeAt=android.os.SystemClock.elapsedRealtime()+120
+                }
+                status="Oto: ince nisan ayari";return
+            }
             val direction=ShotChecklist.screenDirection(o.paths)?:return
             val theta=atan2(direction.y,direction.x)
             val radius=90.0*o.w/1536.0

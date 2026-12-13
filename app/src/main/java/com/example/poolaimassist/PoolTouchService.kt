@@ -19,7 +19,7 @@ class PoolTouchService : AccessibilityService() {
     private var dispatchInFlight=false
     override fun onServiceConnected(){super.onServiceConnected();current=this}
     override fun onAccessibilityEvent(event:AccessibilityEvent?){}
-    override fun onInterrupt(){current=null}
+    override fun onInterrupt(){android.util.Log.w("LineExtender","Accessibility interrupted")}
     override fun onDestroy(){if(current===this)current=null;super.onDestroy()}
     internal fun gameActive():Boolean =
         runCatching{rootInActiveWindow?.packageName?.toString()==GAME}.getOrDefault(false)
