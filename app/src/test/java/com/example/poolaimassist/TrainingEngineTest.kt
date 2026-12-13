@@ -55,4 +55,38 @@ class TrainingEngineTest {
         assertTrue(s.verifiedVariants in 0..s.testedVariants)
         assertTrue(TrainingEngine.simulate(balls,s.direction,s.power).pots.containsKey(1))
     }
+
+    @Test fun sweptContactFindsImpactBeforeOverlap(){
+        val t=TrainingEngine.contactTime(V(100.0,100.0),V(1200.0,0.0),
+            V(130.0,100.0),V(0.0,0.0),TrainingEngine.DT)
+        assertNotNull(t)
+        assertEquals(2.0/1200.0,t!!,1e-9)
+    }
+    @Test fun sweptContactRejectsSeparatingAndTangentBalls(){
+        assertNull(TrainingEngine.contactTime(V(100.0,100.0),V(-1200.0,0.0),
+            V(128.0,100.0),V(0.0,0.0),TrainingEngine.DT))
+        assertNull(TrainingEngine.contactTime(V(100.0,100.0),V(1200.0,0.0),
+            V(102.0,128.0),V(0.0,0.0),TrainingEngine.DT))
+    }
+    @Test fun equalMassCollisionConservesMomentumAndLosesEnergy(){
+        val a=V(1000.0,250.0);val b=V(0.0,0.0)
+        val (x,y)=TrainingEngine.collisionVelocities(a,b,V(1.0,0.0))
+        assertEquals(a.x+b.x,x.x+y.x,1e-8)
+        assertEquals(a.y+b.y,x.y+y.y,1e-8)
+        assertTrue(x.dot(x)+y.dot(y)<a.dot(a)+b.dot(b))
+        assertEquals(250.0,x.y,1e-8)
+        assertEquals(985.0,y.x,1e-8)
+    }
+    @Test fun frictionNeverReversesVelocity(){
+        assertEquals(V(0.0,0.0),TrainingEngine.slow(V(0.05,0.0),TrainingEngine.DT))
+        assertEquals(90.0,TrainingEngine.slow(V(100.0,0.0),.1).x,1e-8)
+    }
+    @Test fun fastCombinationTransfersToThirdBall(){
+        val balls=listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,220.0)),
+            Ball(2,V(450.0,110.0)))
+        val r=TrainingEngine.simulate(balls,V(0.0,-1.0),60)
+        assertTrue(r.settled)
+        assertEquals(1,r.firstHit)
+        assertTrue(r.pots.containsKey(2))
+    }
 }

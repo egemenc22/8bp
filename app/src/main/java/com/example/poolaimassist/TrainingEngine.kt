@@ -11,6 +11,8 @@ internal object TrainingEngine {
     private const val FRICTION=100.0
     private const val CUSHION=.85
     private const val SPEED=1200.0
+    private const val BALL_RESTITUTION=.97
+    private const val EPS=1e-8
     data class V(val x:Double,val y:Double){
         operator fun plus(o:V)=V(x+o.x,y+o.y)
         operator fun minus(o:V)=V(x-o.x,y-o.y)
@@ -49,6 +51,34 @@ internal object TrainingEngine {
         if(!inside(q)||pockets.any{(it-q).len()<2.3*R})return null
         return q
     }
+    internal fun slow(v:V,dt:Double):V {
+        val speed=v.len()
+        return if(speed<=FRICTION*dt)V(0.0,0.0)else v*(1-FRICTION*dt/speed)
+    }
+
+    /** Continuous equal-radius contact under constant relative velocity. */
+    internal fun contactTime(pa:V,va:V,pb:V,vb:V,maxTime:Double):Double?{
+        val dx=pb.x-pa.x;val dy=pb.y-pa.y
+        val vx=vb.x-va.x;val vy=vb.y-va.y
+        val speed2=vx*vx+vy*vy
+        if(speed2<EPS)return null
+        val approach=dx*vx+dy*vy
+        if(approach>=-EPS)return null
+        val c=dx*dx+dy*dy-4*R*R
+        if(c<=0.0)return 0.0
+        val discriminant=approach*approach-speed2*c
+        if(discriminant<=EPS)return null
+        // Stable form of the smaller quadratic root.
+        val t=c/(-approach+sqrt(discriminant))
+        return if(t<=maxTime+EPS)t.coerceIn(0.0,maxTime)else null
+    }
+    internal fun collisionVelocities(a:V,b:V,n:V):Pair<V,V>{
+        val approach=(a-b).dot(n)
+        if(approach<=0.0)return a to b
+        val impulse=n*(approach*(1+BALL_RESTITUTION)*.5)
+        return (a-impulse) to (b+impulse)
+    }
+
     fun simulate(balls:List<Ball>,direction:V,power:Int,record:Boolean=false,deadlineNanos:Long=Long.MAX_VALUE,expectedFirst:Int?=null):Result{
         val bodies=balls.map{Body(it.id,it.p)}
         val cue=bodies.firstOrNull{it.id==0}
@@ -64,44 +94,69 @@ internal object TrainingEngine {
         var settled=false
         for(tick in 0 until 3600){
             if(tick%32==0&&(Thread.currentThread().isInterrupted||System.nanoTime()>=deadlineNanos))break
-            for(b in bodies){
-                if(!b.active||(b.v.x==0.0&&b.v.y==0.0))continue
-                b.p=b.p+b.v*DT
-                val speed=b.v.len()
-                b.v=if(speed<=FRICTION*DT)V(0.0,0.0)else b.v*(1-FRICTION*DT/speed)
-                val hitX=b.p.x<R||b.p.x>W-R
-                val hitY=b.p.y<R||b.p.y>H-R
-                if(hitX||hitY){
-                    val at=V(b.p.x.coerceIn(R,W-R),b.p.y.coerceIn(R,H-R))
-                    val pocket=pockets.indices.minByOrNull{(at-pockets[it]).len()}!!
+            // Midpoint friction integration: velocities used during this step
+            // approximate the mean velocity over the interval. Moving contacts
+            // are resolved in chronological order within that interval.
+            for(b in bodies)if(b.active)b.v=slow(b.v,DT*.5)
+            var remaining=DT
+            var events=0
+            while(remaining>EPS&&events<24){
+                var time=remaining
+                var ai=-1;var bi=-1;var wall=-1
+                fun offer(t:Double,a:Int,b:Int,rail:Int){
+                    if(t>=-EPS&&t<=time&&(ai<0||t<time-EPS)){
+                        time=t.coerceAtLeast(0.0);ai=a;bi=b;wall=rail
+                    }
+                }
+                for(i in bodies.indices){
+                    val a=bodies[i]
+                    if(!a.active)continue
+                    if(a.v.x < -EPS)offer((R-a.p.x)/a.v.x,i,-1,0)
+                    if(a.v.x > EPS)offer((W-R-a.p.x)/a.v.x,i,-1,1)
+                    if(a.v.y < -EPS)offer((R-a.p.y)/a.v.y,i,-1,2)
+                    if(a.v.y > EPS)offer((H-R-a.p.y)/a.v.y,i,-1,3)
+                    for(j in i+1 until bodies.size){
+                        val b=bodies[j]
+                        if(!b.active)continue
+                        val t=contactTime(a.p,a.v,b.p,b.v,time)?:continue
+                        offer(t,i,j,-1)
+                    }
+                }
+                for(b in bodies)if(b.active)b.p=b.p+b.v*time
+                remaining-=time
+                if(ai<0)break
+                events++
+                val a=bodies[ai]
+                if(wall>=0){
+                    a.p=V(a.p.x.coerceIn(R,W-R),a.p.y.coerceIn(R,H-R))
+                    val pocket=pockets.indices.minByOrNull{(a.p-pockets[it]).len()}!!
                     val mouth=if(pocket==1||pocket==4)17.0 else 19.0
-                    if((at-pockets[pocket]).len()<=mouth){
-                        b.active=false;pots[b.id]=pocket;continue
+                    if((a.p-pockets[pocket]).len()<=mouth){
+                        a.active=false;pots[a.id]=pocket
+                    }else{
+                        a.v=if(wall<2)V(-a.v.x*CUSHION,a.v.y)else V(a.v.x,-a.v.y*CUSHION)
                     }
-                    b.p=at
-                    b.v=V(if(hitX)-b.v.x*CUSHION else b.v.x,if(hitY)-b.v.y*CUSHION else b.v.y)
-                }
-            }
-            repeat(2){
-                for(i in bodies.indices)for(j in i+1 until bodies.size){
-                    val a=bodies[i];val b=bodies[j]
-                    if(!a.active||!b.active)continue
-                    val dx=b.p.x-a.p.x;val dy=b.p.y-a.p.y
-                    val squared=dx*dx+dy*dy
-                    if(squared>=4*R*R||squared<1e-16)continue
-                    val delta=V(dx,dy);val d=sqrt(squared)
-                    val n=delta*(1/d)
+                }else{
+                    val b=bodies[bi]
+                    val n=(b.p-a.p).unit()?:continue
                     val approach=(a.v-b.v).dot(n)
-                    val correction=n*((2*R-d)*.5)
-                    fun clamp(v:V)=V(v.x.coerceIn(R,W-R),v.y.coerceIn(R,H-R))
-                    a.p=clamp(a.p-correction);b.p=clamp(b.p+correction)
-                    if(approach>0){
+                    if(approach>EPS){
                         if(firstHit==null&&(a.id==0||b.id==0))firstHit=if(a.id==0)b.id else a.id
-                        val impulse=n*(approach*.985)
-                        a.v=a.v-impulse;b.v=b.v+impulse
+                        val velocities=collisionVelocities(a.v,b.v,n)
+                        a.v=velocities.first;b.v=velocities.second
                     }
+                    // A tiny separation removes repeat zero-time contacts
+                    // due to floating point error, not visible displacement.
+                    val overlap=(2*R-(b.p-a.p).len()).coerceAtLeast(0.0)
+                    val correction=n*((overlap+1e-6)*.5)
+                    fun clamp(p:V)=V(p.x.coerceIn(R,W-R),p.y.coerceIn(R,H-R))
+                    a.p=clamp(a.p-correction);b.p=clamp(b.p+correction)
                 }
             }
+            // A dense, unresolved contact cluster must not be presented as
+            // a validated shot. Never silently advance through other balls.
+            if(remaining>EPS&&events>=24)break
+            for(b in bodies)if(b.active)b.v=slow(b.v,DT*.5)
             if(expectedFirst!=null&&(pots.containsKey(0)||(firstHit!=null&&firstHit!=expectedFirst)))break
             if(record&&tick%8==7)frames.add(snapshot())
             if(bodies.none{it.active&&it.v.len()>.01}){settled=true;break}
