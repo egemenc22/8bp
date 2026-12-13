@@ -146,7 +146,7 @@ class OverlayService : Service() {
             // If it disappears, use the independently measured cue shaft.
             val guided=if(mode==1||mode==3) LineDetector.find(pixels,w,h,bounds,ballCache) else null
             val noGuide=if(guided==null) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
-            val detected=guided ?: noGuide?.paths
+            val detected=guided ?: noGuide?.paths ?: if(mode==3)ForbiddenGuide.find(pixels,w,h,bounds) else null
             if(detected==null){
                 frameStatus("Oto: beyaz top / nisan bulunamadi")
                 touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
