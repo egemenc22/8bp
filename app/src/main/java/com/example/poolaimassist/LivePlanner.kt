@@ -87,6 +87,8 @@ internal class LivePlanner {
     private var attempts=0
     private var retryAt=0L
     private var plan:Plan?=null
+    @Volatile var status="Plan: masa bekleniyor"
+        private set
     @Synchronized fun offer(next:LiveScene.Scene?,now:Long):Plan?{
         if(next==null){clear();return null}
         val old=scene
@@ -95,7 +97,7 @@ internal class LivePlanner {
         }
         if(attempted&&plan==null&&task?.isDone==true&&attempts<2&&now>=retryAt){attempted=false}
         if(!attempted&&now-since>=220L){
-            attempted=true;attempts++;retryAt=now+1500L
+            attempted=true;attempts++;retryAt=now+1500L;status="Plan: hesaplama $attempts/2"
             val g=generation
             task=worker.submit{
                 val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false,nine=old.nine)
@@ -123,14 +125,14 @@ internal class LivePlanner {
                         Plan(it,segments,old)
                     }
                 }
-                synchronized(this){if(g==generation)plan=computed}
+                synchronized(this){if(g==generation){plan=computed;status=if(computed==null)"Plan: dogrulanmis vurus yok ($attempts/2)" else "Plan: hazir"}}
             }
         }
         return plan
     }
     @Synchronized fun clear(){
         if(scene==null&&!attempted)return
-        generation++;task?.cancel(true);task=null;scene=null;plan=null;attempted=false;attempts=0;retryAt=0L
+        generation++;task?.cancel(true);task=null;scene=null;plan=null;attempted=false;attempts=0;retryAt=0L;status="Plan: masa bekleniyor"
     }
     @Synchronized fun close(){clear();worker.shutdownNow()}
 }

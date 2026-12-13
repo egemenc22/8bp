@@ -27,6 +27,9 @@ internal object MatchHud {
             icons.all{it==Icon.BLACK||it==Icon.EMPTY})return 3
         return null
     }
+    internal fun timerColor(r:Int,g:Int,b:Int):Boolean =
+        (g>150&&g-r>75&&g-b>75) ||
+        (r>150&&r-g>35&&g-b>25&&g>65)
     fun read(p:IntArray,w:Int,h:Int):Reading{
         val unknown=Reading(Layout.UNKNOWN,Turn.UNKNOWN,null)
         if(w<400||h<200||p.size!=w*h||abs(w.toDouble()/h-1536.0/691)>.12)return unknown
@@ -37,7 +40,7 @@ internal object MatchHud {
         }
         fun green(x:Double,y:Double):Boolean{
             val c=pixel(x,y);val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
-            return g>150&&g-r>75&&g-b>75
+            return timerColor(r,g,b)
         }
         fun frame(left:Double):Int{
             var n=0

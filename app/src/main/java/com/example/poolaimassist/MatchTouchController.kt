@@ -31,9 +31,15 @@ internal class MatchTouchController {
     private var plan:LivePlanner.Plan?=null
     @Volatile var status="Oto: kapali"
         private set
+    @Volatile var lastFailure:String?=null
+        private set
     @Synchronized fun arm(on:Boolean){
         generation++;enabled=on;reset()
+        if(on)lastFailure=null
         status=if(on)"Oto: masa bekleniyor" else "Oto: kapali"
+    }
+    private fun fail(reason:String){
+        arm(false);lastFailure=reason;status=reason
     }
     @Synchronized fun isArmed()=enabled
     @Synchronized fun invalidate(){
@@ -58,7 +64,7 @@ internal class MatchTouchController {
             val now=o?.now?:android.os.SystemClock.elapsedRealtime()
             when(shotCycle.observe(now,if(o?.ownTurn==true)true else if(o?.knownOtherTurn==true)false else null,o!=null&&shotScene?.matches(o.scene)==false,o!=null)){
                 ShotCycle.Decision.READY->{reset();status="Oto: yeni masa"}
-                ShotCycle.Decision.TIMEOUT->{arm(false);status="Oto: vurus dogrulanamadi"}
+                ShotCycle.Decision.TIMEOUT->{fail("Oto: vurus dogrulanamadi")}
                 ShotCycle.Decision.WAIT->{status="Oto: vurus sonucu bekleniyor"}
             }
             return
@@ -73,14 +79,14 @@ internal class MatchTouchController {
         }
         if(busy||o.now<resumeAt)return
         if(calledRule!=rule){called=false;calledRule=rule;callBefore=null;stableAim=0}
-        if(o.plan.shot.spin!=TrainingEngine.Spin()){arm(false);status="Oto: falso desteklenmiyor";return}
+        if(o.plan.shot.spin!=TrainingEngine.Spin()){fail("Oto: falso desteklenmiyor");return}
         if(!called&&ShotChecklist.needsCall(rule,o.plan.shot.target,o.plan.shot.pocket)){
             val before=callBefore
             if(before!=null){
                 if(MatchVisuals.confirmed(before,o.pocketMarks,o.plan.shot.pocket)){
                     called=true;phase=Phase.AIM
                 }else{
-                    if(o.now>=callDeadline){arm(false);status="Oto: cep secimi dogrulanamadi"}
+                    if(o.now>=callDeadline){fail("Oto: cep secimi dogrulanamadi")}
                     else status="Oto: cep dogrulaniyor"
                     return
                 }
@@ -107,7 +113,7 @@ internal class MatchTouchController {
         }
         if(abs(error)>.25){
             stableAim=0
-            if(corrections++>=14){arm(false);status="Oto: aci kalibrasyonu basarisiz";return}
+            if(corrections++>=14){fail("Oto: aci kalibrasyonu basarisiz");return}
             val direction=ShotChecklist.screenDirection(o.paths)?:return
             val theta=atan2(direction.y,direction.x)
             val radius=90.0*o.w/1536.0
@@ -128,7 +134,7 @@ internal class MatchTouchController {
                 }
                 if(other.any{it.first<o.table.left*o.sx||it.first>o.table.right*o.sx||
                         it.second<o.table.top*o.sy||it.second>o.table.bottom*o.sy}){
-                    arm(false);status="Oto: guvenli aci hareketi yok";return
+                    fail("Oto: guvenli aci hareketi yok");return
                 }
                 previousError=error;previousStep=step
                 send(transport,o,other,180L){resumeAt=android.os.SystemClock.elapsedRealtime()+180}
@@ -154,7 +160,7 @@ internal class MatchTouchController {
         val g=generation;busy=true
         t.gesture(points,ms,{permitted(g,o)}){ok->
             synchronized(this){
-                if(g==generation){busy=false;if(ok)next()else{arm(false);status="Oto: hareket iptal edildi"}}
+                if(g==generation){busy=false;if(ok)next()else{fail("Oto: hareket iptal edildi")}}
             }
         }
     }

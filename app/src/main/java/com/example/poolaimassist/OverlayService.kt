@@ -168,13 +168,14 @@ class OverlayService : Service() {
                 touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val armed=touch.isArmed()
-                autoButton?.post{autoButton?.text=if(armed)"Oto vur: acik" else "Oto vur: kapali"}
+                autoButton?.post{autoButton?.text=if(armed)touch.status else touch.lastFailure?:"Oto vur: kapali"}
                 val label=when{
+                    touch.lastFailure!=null->touch.lastFailure!!
                     nine&&scene==null->"9 top: siradaki top dogrulaniyor"
                     !nine&&planGroup<0->"Plan: choose group"
                     resolvedGroup==null->"Plan: top grubu belirsiz"
-                    scene==null->"Plan: waiting for stable table"
-                    plan==null->"Plan: calculating / no verified shot"
+                    scene==null->"Plan: masa/top konumlari belirsiz"
+                    plan==null->livePlanner.status
                     else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
                 }
                 val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
