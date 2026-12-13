@@ -15,18 +15,18 @@ internal object LiveScene {
         fun toModel(x:Float,y:Float)=V(TrainingEngine.R+(x-table.left)*sx,TrainingEngine.R+(y-table.top)*sy)
         fun toScreen(v:V)=V(table.left+(v.x-TrainingEngine.R)/sx,table.top+(v.y-TrainingEngine.R)/sy)
     }
-    data class Scene(val map:Mapping,val balls:List<Ball>,val allowed:Set<Int>){
+    data class Scene(val map:Mapping,val balls:List<Ball>,val allowed:Set<Int>,val nine:Boolean=false){
         fun matches(other:Scene):Boolean{
-            if(allowed!=other.allowed||balls.size!=other.balls.size)return false
+            if(nine!=other.nine||allowed!=other.allowed||balls.size!=other.balls.size)return false
             if(!SceneStability.sameTable(map.table,other.map.table))return false
             return balls.zip(other.balls).all{(a,b)->a.id==b.id&&(a.p-b.p).len()<=3.0}
         }
     }
     // 0 open table, 1 solids, 2 stripes, 3 black only. This is a
     // rule selection, not a claim that HUD/turn state has been recognized.
-    fun capture(p:IntArray,w:Int,h:Int,t:TableGeometry,balls:List<BallDot>,paths:AimPaths,group:Int):Scene?{
+    fun capture(p:IntArray,w:Int,h:Int,t:TableGeometry,balls:List<BallDot>,paths:AimPaths,group:Int,lowest:Int?=null):Scene?{
         if(!paths.whiteX.isFinite()||!paths.whiteY.isFinite()||t.radius<=0||p.size!=w*h)return null
-        if(group !in 0..3)return null
+        if(group !in 0..4||(group==4&&lowest !in 1..9))return null
         val map=Mapping(t)
         if(!map.sx.isFinite()||!map.sy.isFinite()||abs(map.sx/map.sy-1)>.08)return null
         if(abs(t.radius*(map.sx+map.sy)/2-TrainingEngine.R)>2.0)return null
@@ -44,6 +44,7 @@ internal object LiveScene {
             val v=map.toModel(b.x,b.y)
             if(result.any{(it.p-v).len()<2*TrainingEngine.R-1.5})return null
             var dark=0;var whiteCount=0;var saturated=0;var total=0
+            var rs=0.0;var gs=0.0;var bs=0.0
             for(j in -7..7)for(i in -7..7){
                 if(i*i+j*j>49)continue
                 val x=(b.x+i*t.radius/10).roundToInt()
@@ -54,7 +55,7 @@ internal object LiveScene {
                 total++
                 if(mx<65)dark++
                 if(mn>145&&mx-mn<55)whiteCount++
-                if(mx>80&&mx-mn>45)saturated++
+                if(mx>65&&mx-mn>45){saturated++;rs+=r;gs+=g;bs+=bl}
             }
             if(total<80)return null
             val black=dark>total*.58&&saturated<total*.18
@@ -66,10 +67,11 @@ internal object LiveScene {
             result.add(Ball(n,v))
             val stripe=whiteCount>total*.30
             val solid=whiteCount<total*.16
-            if(!uncertain&&when(group){0->!black;1->!black&&solid;2->!black&&stripe;else->black})allowed.add(n)
+            val number=if(black)8 else if(saturated>0)MatchVisuals.number(rs/saturated,gs/saturated,bs/saturated,whiteCount.toDouble()/total) else null
+            if(if(group==4)number==lowest else !uncertain&&when(group){0->!black;1->!black&&solid;2->!black&&stripe;else->black})allowed.add(n)
         }
-        if(result.size<2||allowed.isEmpty())return null
-        return Scene(map,result,allowed)
+        if(result.size<2||allowed.isEmpty()||(group==4&&allowed.size!=1))return null
+        return Scene(map,result,allowed,group==4)
     }
 }
 
@@ -96,7 +98,7 @@ internal class LivePlanner {
             attempted=true;attempts++;retryAt=now+1500L
             val g=generation
             task=worker.submit{
-                val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false)
+                val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false,nine=old.nine)
                 val computed=shot?.let{
                     val r=TrainingEngine.simulate(old.balls,it.direction,it.power,true,spin=it.spin)
                     if(!r.settled||r.firstHit!=it.first||r.pots.containsKey(0))null

@@ -41,6 +41,8 @@ class OverlayService : Service() {
     private var autoGroup:Int?=null
     private var autoGroupCandidate:Int?=null
     private var autoGroupFrames=0
+    private var lastHudLowest:Int?=null
+    private var lowestFrames=0
     @Volatile private var callRule=ShotChecklist.CallRule.NONE
     @Volatile private var confirmedPlan:LivePlanner.Plan?=null
     @Volatile private var displayedPlan:LivePlanner.Plan?=null
@@ -155,25 +157,28 @@ class OverlayService : Service() {
                 if(hud.group!=autoGroupCandidate){autoGroupCandidate=hud.group;autoGroupFrames=1}
                 else autoGroupFrames=(autoGroupFrames+1).coerceAtMost(3)
                 if(autoGroupFrames>=3)autoGroup=autoGroupCandidate
-                val resolvedGroup=if(planGroup==4)autoGroup else planGroup
-                val scene=if(hud.layout==MatchHud.Layout.NINE||resolvedGroup==null)null
-                    else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup)
+                if(hud.lowest!=lastHudLowest){lastHudLowest=hud.lowest;lowestFrames=1}
+                else lowestFrames=(lowestFrames+1).coerceAtMost(3)
+                val nine=hud.layout==MatchHud.Layout.NINE
+                val resolvedGroup=if(nine)4 else if(planGroup==4)autoGroup else planGroup
+                val scene=if(resolvedGroup==null||(nine&&lowestFrames<3))null
+                    else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup,if(nine)hud.lowest else null)
                 val plan=livePlanner.offer(scene,now)
                 if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
-                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN&&hud.layout==MatchHud.Layout.EIGHT,hud.turn==MatchHud.Turn.OTHER) else null,callRule)
+                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val armed=touch.isArmed()
                 autoButton?.post{autoButton?.text=if(armed)"Oto vur: acik" else "Oto vur: kapali"}
                 val label=when{
-                    hud.layout==MatchHud.Layout.NINE->"9 top: hedef sirasi henuz desteklenmiyor"
-                    planGroup<0->"Plan: choose group"
+                    nine&&scene==null->"9 top: siradaki top dogrulaniyor"
+                    !nine&&planGroup<0->"Plan: choose group"
                     resolvedGroup==null->"Plan: top grubu belirsiz"
                     scene==null->"Plan: waiting for stable table"
                     plan==null->"Plan: calculating / no verified shot"
                     else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
                 }
                 val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
-                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=segments,planLabel=if(touch.isArmed())touch.status else label,planPocket=pocket)
+                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=if(armed)emptyList() else segments,planLabel=if(armed)touch.status else label,planPocket=if(armed)null else pocket)
                 return
             }
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)

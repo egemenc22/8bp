@@ -8,7 +8,7 @@ internal object MatchHud {
     enum class Layout { EIGHT, NINE, UNKNOWN }
     enum class Turn { OWN, OTHER, UNKNOWN }
     enum class Icon { EMPTY, SOLID, STRIPE, BLACK, UNKNOWN }
-    data class Reading(val layout:Layout,val turn:Turn,val group:Int?)
+    data class Reading(val layout:Layout,val turn:Turn,val group:Int?,val lowest:Int?=null)
     fun icon(dark:Int,white:Int,color:Int,total:Int):Icon{
         if(total<=0)return Icon.UNKNOWN
         if(dark>=total*.75&&color<total*.08)return Icon.EMPTY
@@ -20,6 +20,7 @@ internal object MatchHud {
     fun group(icons:List<Icon>):Int?{
         val solids=icons.count{it==Icon.SOLID}
         val stripes=icons.count{it==Icon.STRIPE}
+        if(icons.count{it==Icon.EMPTY}>=6&&icons.all{it==Icon.EMPTY||it==Icon.UNKNOWN})return 0
         if(solids>=1&&stripes==0)return 1
         if(stripes>=1&&solids==0)return 2
         if(solids==0&&stripes==0&&icons.count{it==Icon.BLACK}==1&&
@@ -60,7 +61,23 @@ internal object MatchHud {
         val a=if(layout==Layout.EIGHT)eightOwn else nineOwn
         val b=if(layout==Layout.EIGHT)eightOther else nineOther
         val turn=when{a>=10&&b<8->Turn.OWN;b>=10&&a<8->Turn.OTHER;else->Turn.UNKNOWN}
-        if(layout!=Layout.EIGHT)return Reading(layout,turn,null)
+        if(layout==Layout.NINE){
+            // Nine-ball HUD slots are fixed by number, unlike the table.
+            // Empty slots are dark; the visible digit or colored fill is evidence.
+            val occupied=(0..8).map{k->
+                val cx=603.5+k*41.1
+                var bright=0;var total=0
+                for(y in -10..10)for(x in -10..10){
+                    if(x*x+y*y>100)continue
+                    val c=pixel(cx+x,87.0+y)
+                    val r=c shr 16 and 255;val g=c shr 8 and 255;val b=c and 255
+                    if(maxOf(r,g,b)>110)bright++
+                    total++
+                }
+                bright>total*.18
+            }
+            return Reading(layout,turn,null,occupied.indexOfFirst{it}.takeIf{it>=0}?.plus(1))
+        }
         // Sample the visible centers of the left player's seven slots.
         // The far left slot may be covered by the floating control panel.
         val icons=(0..6).map{k->

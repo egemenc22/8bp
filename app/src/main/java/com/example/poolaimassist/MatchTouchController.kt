@@ -8,7 +8,7 @@ import kotlin.math.*
 internal class MatchTouchController {
     data class Observation(val plan:LivePlanner.Plan,val paths:AimPaths,
         val table:TableGeometry,val scene:LiveScene.Scene,val sx:Float,val sy:Float,
-        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean,val knownOtherTurn:Boolean=false)
+        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean,val knownOtherTurn:Boolean=false,val slider:MatchVisuals.Slider?=null,val pocketMarks:List<Int> = emptyList())
     private enum class Phase { IDLE,CALL,AIM,WAIT,SHOT }
     @Volatile private var enabled=false
     @Volatile private var generation=0
@@ -17,6 +17,8 @@ internal class MatchTouchController {
     private var busy=false
     private var called=false
     private var calledRule:ShotChecklist.CallRule?=null
+    private var callBefore:List<Int>?=null
+    private var callDeadline=0L
     private var stableAim=0
     private var corrections=0
     private var previousError:Double?=null
@@ -39,7 +41,7 @@ internal class MatchTouchController {
         if(phase!=Phase.WAIT&&phase!=Phase.SHOT){generation++;busy=false;phase=Phase.IDLE;plan=null;called=false;calledRule=null}
     }
     private fun reset(){
-        observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false;calledRule=null
+        observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false;calledRule=null;callBefore=null;callDeadline=0L
         stableAim=0;corrections=0;previousError=null;previousStep=0.0;gain=1.0
         resumeAt=0L;shotScene=null;shotCycle.clear()
     }
@@ -67,17 +69,31 @@ internal class MatchTouchController {
         if(phase==Phase.SHOT&&busy)return
         if(plan!==o.plan){
             if(busy)return
-            plan=o.plan;called=false;corrections=0;stableAim=0;previousError=null;gain=1.0;phase=Phase.CALL
+            plan=o.plan;called=false;callBefore=null;callDeadline=0L;corrections=0;stableAim=0;previousError=null;gain=1.0;phase=Phase.CALL
         }
         if(busy||o.now<resumeAt)return
-        if(calledRule!=rule){called=false;calledRule=rule;stableAim=0}
+        if(calledRule!=rule){called=false;calledRule=rule;callBefore=null;stableAim=0}
         if(o.plan.shot.spin!=TrainingEngine.Spin()){arm(false);status="Oto: falso desteklenmiyor";return}
         if(!called&&ShotChecklist.needsCall(rule,o.plan.shot.target,o.plan.shot.pocket)){
-            val p=ShotChecklist.pocket(o.table,o.plan.shot.pocket)?:return
-            send(transport,o,listOf(Pair(p.first*o.sx,p.second*o.sy)),90L){
-                called=true;phase=Phase.AIM;resumeAt=android.os.SystemClock.elapsedRealtime()+280
+            val before=callBefore
+            if(before!=null){
+                if(MatchVisuals.confirmed(before,o.pocketMarks,o.plan.shot.pocket)){
+                    called=true;phase=Phase.AIM
+                }else{
+                    if(o.now>=callDeadline){arm(false);status="Oto: cep secimi dogrulanamadi"}
+                    else status="Oto: cep dogrulaniyor"
+                    return
+                }
+            }else{
+                val p=ShotChecklist.pocket(o.table,o.plan.shot.pocket)?:return
+                if(o.pocketMarks.size!=6)return
+                callBefore=o.pocketMarks.toList()
+                send(transport,o,listOf(Pair(p.first*o.sx,p.second*o.sy)),90L){
+                    phase=Phase.CALL;resumeAt=android.os.SystemClock.elapsedRealtime()+280
+                    callDeadline=resumeAt+1700
+                }
+                status="Oto: cep seciliyor";return
             }
-            status="Oto: cep seciliyor";return
         }
         phase=Phase.AIM
         val error=ShotChecklist.angleError(o.paths,o.plan)
@@ -124,11 +140,11 @@ internal class MatchTouchController {
         if(++stableAim<3){status="Oto: aci dogrulaniyor";return}
         // Screen-relative provisional slider endpoints from supplied 1536x691
         // screenshots. These are NOT a measured power-to-speed calibration.
-        val x=o.w*.0846f*o.sx
-        val y=o.h*.342f*o.sy
-        val end=y+o.h*.465f*o.sy*(o.plan.shot.power/100f)
+        val slider=o.slider
+        if(slider==null){stableAim=0;status="Oto: guc cubugu gorunmuyor";return}
+        val points=slider.stroke(o.plan.shot.power).map{Pair(it.first*o.sx,it.second*o.sy)}
         phase=Phase.SHOT
-        send(transport,o,listOf(Pair(x,y),Pair(x,end)),360L){
+        send(transport,o,points,360L){
             phase=Phase.WAIT;shotAt=android.os.SystemClock.elapsedRealtime();shotScene=o.scene;shotCycle.start(shotAt)
             status="Oto: vurus sonucu bekleniyor"
         }

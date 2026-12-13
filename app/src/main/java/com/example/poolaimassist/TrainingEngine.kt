@@ -281,7 +281,7 @@ internal object TrainingEngine {
         val pocketRisk=pockets.minOf{(it-cue.p).len()}
         return best-(if(pocketRisk<3*R)6.0 else 0.0)
     }
-    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT,allowed:Set<Int>?=null,allowSpin:Boolean=true):Shot?{
+    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT,allowed:Set<Int>?=null,allowSpin:Boolean=true,nine:Boolean=false):Shot?{
         if(budgetMs<=0)return null
         val deadline=System.nanoTime()+budgetMs.coerceAtMost(5000L)*1_000_000L
         fun expired()=Thread.currentThread().isInterrupted||System.nanoTime()>=deadline
@@ -346,7 +346,7 @@ internal object TrainingEngine {
         var attempts=0
         fun valid(c:Shot,r:Result)=r.settled&&r.firstHit==c.first&&
             !r.pots.containsKey(0)&&r.pots[c.target]==c.pocket&&
-            (c.target==8||!r.pots.containsKey(8))
+            (nine||c.target==8||!r.pots.containsKey(8))
         fun check(c:Shot,power:Int,offset:Double,spin:Spin=Spin()){
             if(expired()||attempts>=64||successes.size>=8)return
             attempts++
