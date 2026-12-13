@@ -77,7 +77,7 @@ class TrainingActivity:Activity(){
         pending=executor.submit{
             val searchStarted=now
             val choice=try{TrainingEngine.choose(initial,1200L)}catch(e:Exception){null}
-            val result=choice?.let{TrainingEngine.simulate(initial,it.direction,it.power,true)}
+            val result=choice?.let{TrainingEngine.simulate(initial,it.direction,it.power,true,spin=it.spin)}
             val searchMs=now-searchStarted
             runOnUiThread{
                 if(g!=generation||isFinishing)return@runOnUiThread

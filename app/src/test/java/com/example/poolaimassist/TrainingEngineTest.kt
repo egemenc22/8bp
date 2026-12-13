@@ -112,4 +112,33 @@ class TrainingEngineTest {
         assertEquals(V(0.0,0.0),m.v)
         assertEquals(m.v,m.roll)
     }
+
+    @Test fun railImpulseDoesNotCreateEnergy(){
+        val v=V(-800.0,300.0);val side=200.0
+        val m=TrainingEngine.rail(v,side,0)
+        assertTrue(m.v.x>0)
+        assertTrue(m.v.dot(m.v)+.4*m.side*m.side<=v.dot(v)+.4*side*side+1e-6)
+    }
+    @Test fun spinChangesRailExit(){
+        val v=V(-400.0,150.0)
+        val left=TrainingEngine.rail(v,-300.0,0)
+        val right=TrainingEngine.rail(v,300.0,0)
+        assertTrue(kotlin.math.abs(left.v.y-right.v.y)>1.0)
+    }
+    @Test fun centralPocketAcceptedButFastGrazingEdgeRejected(){
+        assertTrue(TrainingEngine.pocketAccept(0.0,V(0.0,-1000.0),2,1))
+        assertFalse(TrainingEngine.pocketAccept(16.0,V(1100.0,-100.0),2,1))
+    }
+    @Test fun profileChangesRollingResistance(){
+        val profile=TrainingEngine.Profile(rolling=50.0)
+        assertEquals(95.0,TrainingEngine.slow(V(100.0,0.0),.1,profile).x,1e-8)
+    }
+    @Test fun spinPlaybackMatchesValidation(){
+        val balls=listOf(Ball(0,V(450.0,330.0)),Ball(1,V(450.0,170.0)))
+        val spin=TrainingEngine.Spin(top=-.45)
+        val a=TrainingEngine.simulate(balls,V(0.0,-1.0),55,spin=spin)
+        val b=TrainingEngine.simulate(balls,V(0.0,-1.0),55,true,spin=spin)
+        assertEquals(a.balls,b.balls)
+        assertEquals(a.pots,b.pots)
+    }
 }
