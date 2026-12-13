@@ -16,12 +16,14 @@ internal class MatchTouchController {
     private var phase=Phase.IDLE
     private var busy=false
     private var called=false
+    private var calledRule:ShotChecklist.CallRule?=null
     private var stableAim=0
     private var corrections=0
     private var previousError:Double?=null
     private var previousStep=0.0
     private var gain=1.0
     private var resumeAt=0L
+    private val shotCycle=ShotCycle()
     private var shotAt=0L
     private var shotScene:LiveScene.Scene?=null
     private var plan:LivePlanner.Plan?=null
@@ -34,12 +36,12 @@ internal class MatchTouchController {
     @Synchronized fun isArmed()=enabled
     @Synchronized fun invalidate(){
         observation=null;stableAim=0
-        if(phase!=Phase.WAIT){generation++;busy=false;phase=Phase.IDLE;plan=null;called=false}
+        if(phase!=Phase.WAIT&&phase!=Phase.SHOT){generation++;busy=false;phase=Phase.IDLE;plan=null;called=false;calledRule=null}
     }
     private fun reset(){
-        observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false
+        observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false;calledRule=null
         stableAim=0;corrections=0;previousError=null;previousStep=0.0;gain=1.0
-        resumeAt=0L;shotScene=null
+        resumeAt=0L;shotScene=null;shotCycle.clear()
     }
     @Synchronized private fun permitted(g:Int,old:Observation):Boolean{
         val latest=observation?:return false
@@ -51,19 +53,24 @@ internal class MatchTouchController {
         if(!enabled)return
         observation=o
         if(phase==Phase.WAIT){
-            if(o==null||!o.ownTurn||shotScene?.matches(o.scene)==false){
-                if(android.os.SystemClock.elapsedRealtime()-shotAt>700L){reset();status="Oto: yeni masa"}
-            }else if(o.now-shotAt>4500L){arm(false);status="Oto: vurus dogrulanamadi"}
+            val now=o?.now?:android.os.SystemClock.elapsedRealtime()
+            when(shotCycle.observe(now,o?.ownTurn,o!=null&&shotScene?.matches(o.scene)==false,o!=null)){
+                ShotCycle.Decision.READY->{reset();status="Oto: yeni masa"}
+                ShotCycle.Decision.TIMEOUT->{arm(false);status="Oto: vurus dogrulanamadi"}
+                ShotCycle.Decision.WAIT->{status="Oto: vurus sonucu bekleniyor"}
+            }
             return
         }
         if(o==null||!o.ownTurn){invalidate();status="Oto: sira/masa belirsiz";return}
         val transport=PoolTouchService.current
         if(transport==null){status="Oto: erisilebilirlik izni gerekli";return}
+        if(phase==Phase.SHOT&&busy)return
         if(plan!==o.plan){
             if(busy)return
             plan=o.plan;called=false;corrections=0;stableAim=0;previousError=null;gain=1.0;phase=Phase.CALL
         }
         if(busy||o.now<resumeAt)return
+        if(calledRule!=rule){called=false;calledRule=rule;stableAim=0}
         if(o.plan.shot.spin!=TrainingEngine.Spin()){arm(false);status="Oto: falso desteklenmiyor";return}
         if(!called&&ShotChecklist.needsCall(rule,o.plan.shot.target,o.plan.shot.pocket)){
             val p=ShotChecklist.pocket(o.table,o.plan.shot.pocket)?:return
@@ -122,7 +129,7 @@ internal class MatchTouchController {
         val end=y+o.h*.465f*o.sy*(o.plan.shot.power/100f)
         phase=Phase.SHOT
         send(transport,o,listOf(Pair(x,y),Pair(x,end)),360L){
-            phase=Phase.WAIT;shotAt=android.os.SystemClock.elapsedRealtime();shotScene=o.scene
+            phase=Phase.WAIT;shotAt=android.os.SystemClock.elapsedRealtime();shotScene=o.scene;shotCycle.start(shotAt)
             status="Oto: vurus sonucu bekleniyor"
         }
     }

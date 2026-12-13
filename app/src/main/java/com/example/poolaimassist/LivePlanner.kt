@@ -82,6 +82,8 @@ internal class LivePlanner {
     private var since=0L
     private var generation=0
     private var attempted=false
+    private var attempts=0
+    private var retryAt=0L
     private var plan:Plan?=null
     @Synchronized fun offer(next:LiveScene.Scene?,now:Long):Plan?{
         if(next==null){clear();return null}
@@ -89,8 +91,9 @@ internal class LivePlanner {
         if(old==null||!old.matches(next)){
             clear();scene=next;since=now;return null
         }
+        if(attempted&&plan==null&&task?.isDone==true&&attempts<2&&now>=retryAt){attempted=false}
         if(!attempted&&now-since>=220L){
-            attempted=true
+            attempted=true;attempts++;retryAt=now+1500L
             val g=generation
             task=worker.submit{
                 val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false)
@@ -123,7 +126,7 @@ internal class LivePlanner {
     }
     @Synchronized fun clear(){
         if(scene==null&&!attempted)return
-        generation++;task?.cancel(true);task=null;scene=null;plan=null;attempted=false
+        generation++;task?.cancel(true);task=null;scene=null;plan=null;attempted=false;attempts=0;retryAt=0L
     }
     @Synchronized fun close(){clear();worker.shutdownNow()}
 }

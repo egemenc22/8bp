@@ -41,6 +41,7 @@ class OverlayService : Service() {
     @Volatile private var callRule=ShotChecklist.CallRule.NONE
     @Volatile private var confirmedPlan:LivePlanner.Plan?=null
     @Volatile private var displayedPlan:LivePlanner.Plan?=null
+    @Volatile private var autoButton:Button?=null
     private val livePlanner=LivePlanner()
     private val touch=MatchTouchController()
     private var table: TableGeometry? = null
@@ -151,6 +152,8 @@ class OverlayService : Service() {
                 if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
                 touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,MatchTouchController.ownTurn(pixels,w,h)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
+                val armed=touch.isArmed()
+                autoButton?.post{autoButton?.text=if(armed)"Oto vur: acik" else "Oto vur: kapali"}
                 val label=when{
                     planGroup<0->"Plan: choose group"
                     scene==null->"Plan: waiting for stable table"
@@ -214,6 +217,7 @@ class OverlayService : Service() {
         val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
         val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
         val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE }
+        autoButton=autoPlay
         val dp=resources.displayMetrics.density
         val modeWidth=(66*dp).roundToInt()
         val modeHeight=(42*dp).roundToInt()
@@ -230,12 +234,14 @@ class OverlayService : Service() {
             autoPlay.text=if(touch.isArmed())"Oto vur: acik" else "Oto vur: kapali"
         }
         call.setOnClickListener {
+            touch.arm(false)
             callRule=ShotChecklist.CallRule.values()[(callRule.ordinal+1)%3]
             confirmedPlan=null
             call.text=listOf("Cep: Kapali","Cep: Siyah","Cep: Her vurus")[callRule.ordinal]
         }
         confirm.setOnClickListener { confirmedPlan=displayedPlan }
         group.setOnClickListener {
+            touch.arm(false)
             planGroup=(planGroup+1)%4
             group.text=listOf("Open table","Solids","Stripes","Black only")[planGroup]
             livePlanner.clear()
@@ -288,7 +294,7 @@ class OverlayService : Service() {
         livePlanner.close()
         guide?.let { runCatching { windowManager?.removeView(it) } }
         controlPanel?.let { runCatching { windowManager?.removeView(it) } }
-        controlPanel=null
+        controlPanel=null;autoButton=null
         projection?.stop()
         projection = null
         super.onDestroy()

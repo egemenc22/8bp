@@ -36,13 +36,15 @@ class PoolTouchService : AccessibilityService() {
             }
             val g=GestureDescription.Builder().addStroke(
                 GestureDescription.StrokeDescription(path,0,duration)).build()
+            val finished=java.util.concurrent.atomic.AtomicBoolean(false)
+            fun finish(ok:Boolean){if(finished.compareAndSet(false,true))done(ok)}
             try{
                 val dispatched=dispatchGesture(g,object:GestureResultCallback(){
-                    override fun onCompleted(gestureDescription:GestureDescription?){done(true)}
-                    override fun onCancelled(gestureDescription:GestureDescription?){done(false)}
+                    override fun onCompleted(gestureDescription:GestureDescription?){finish(true)}
+                    override fun onCancelled(gestureDescription:GestureDescription?){finish(false)}
                 },main)
-                if(!dispatched)done(false)
-            }catch(e:Exception){done(false)}
+                if(!dispatched)finish(false)
+            }catch(e:Exception){finish(false)}
         }
     }
 }
