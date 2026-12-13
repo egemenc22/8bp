@@ -160,7 +160,7 @@ internal class MatchTouchController {
         val g=generation;busy=true
         t.gesture(points,ms,{permitted(g,o)}){ok->
             synchronized(this){
-                if(g==generation){busy=false;if(ok)next()else{fail("Oto: hareket iptal edildi")}}
+                if(g==generation){busy=false;if(ok)next()else{fail("Oto: dokunma reddedildi / eski kare")}}
             }
         }
     }

@@ -424,4 +424,25 @@ internal object TrainingEngine {
         }
         return best
     }
+
+    /** A separate time budget for a simulated legal safety, not a blind shot. */
+    fun safety(balls:List<Ball>,allowed:Set<Int>,budgetMs:Long=600L,profile:Profile=DEFAULT):Shot?{
+        if(budgetMs<=0)return null
+        val deadline=System.nanoTime()+budgetMs.coerceAtMost(2000L)*1_000_000L
+        val cue=balls.firstOrNull{it.id==0}?:return null
+        for(b in balls.filter{it.id!=0&&it.id in allowed}.sortedBy{(it.p-cue.p).len()}){
+            val center=(b.p-cue.p).unit()?:continue
+            val angle=atan2(center.y,center.x)
+            for(offset in listOf(0.0,-.025,.025,-.06,.06)){
+                val dir=V(cos(angle+offset),sin(angle+offset))
+                for(power in listOf(30,45,60,80)){
+                    if(Thread.currentThread().isInterrupted||System.nanoTime()>=deadline)return null
+                    val r=simulate(balls,dir,power,deadlineNanos=deadline,expectedFirst=b.id,profile=profile)
+                    if(r.settled&&r.firstHit==b.id&&r.pots.isEmpty())
+                        return Shot("Emniyet",b.id,b.id,-1,dir,power,listOf(cue.p,b.p),-100.0)
+                }
+            }
+        }
+        return null
+    }
 }

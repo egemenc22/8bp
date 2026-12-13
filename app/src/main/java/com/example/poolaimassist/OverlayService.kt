@@ -160,7 +160,7 @@ class OverlayService : Service() {
                 if(hud.lowest!=lastHudLowest){lastHudLowest=hud.lowest;lowestFrames=1}
                 else lowestFrames=(lowestFrames+1).coerceAtMost(3)
                 val nine=hud.layout==MatchHud.Layout.NINE
-                val resolvedGroup=if(nine)4 else if(planGroup==4)autoGroup else planGroup
+                val resolvedGroup=if(nine)4 else if(planGroup==4)autoGroup.takeIf{autoGroupFrames>=3&&hud.group==it} else planGroup
                 val scene=if(resolvedGroup==null||(nine&&lowestFrames<3))null
                     else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup,if(nine)hud.lowest else null)
                 val plan=livePlanner.offer(scene,now)
@@ -168,7 +168,16 @@ class OverlayService : Service() {
                 touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds)) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val armed=touch.isArmed()
-                autoButton?.post{autoButton?.text=if(armed)touch.status else touch.lastFailure?:"Oto vur: kapali"}
+                val diagnostic=when{
+                    !armed->touch.lastFailure?:"Oto vur: kapali"
+                    hud.turn==MatchHud.Turn.OTHER->"Oto: rakip sirasi"
+                    hud.turn!=MatchHud.Turn.OWN->"Oto: sira belirsiz"
+                    resolvedGroup==null->"Oto: grup belirsiz"
+                    scene==null->"Oto: masa belirsiz"
+                    plan==null->livePlanner.status
+                    else->touch.status
+                }
+                autoButton?.post{autoButton?.text=diagnostic}
                 val label=when{
                     touch.lastFailure!=null->touch.lastFailure!!
                     nine&&scene==null->"9 top: siradaki top dogrulaniyor"
@@ -234,7 +243,7 @@ class OverlayService : Service() {
         val group=Button(this).apply { text="Auto group"; visibility=View.GONE }
         val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
         val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
-        val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE }
+        val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE; maxLines=3; textSize=12f }
         autoButton=autoPlay
         val dp=resources.displayMetrics.density
         val modeWidth=(66*dp).roundToInt()
@@ -246,9 +255,10 @@ class OverlayService : Service() {
         panel.addView(group,LinearLayout.LayoutParams(-1,-2))
         panel.addView(call,LinearLayout.LayoutParams(-1,-2))
         panel.addView(confirm,LinearLayout.LayoutParams(-1,-2))
-        panel.addView(autoPlay,LinearLayout.LayoutParams(-1,-2))
+        panel.addView(autoPlay,LinearLayout.LayoutParams(3*modeWidth,-2))
         fun compact(on:Boolean){
             button.visibility=View.VISIBLE
+            autoPlay.layoutParams=LinearLayout.LayoutParams(if(on)(140*dp).roundToInt() else 3*modeWidth,-2)
             modes.visibility=if(on)View.GONE else View.VISIBLE
             group.visibility=if(on||aimMode!=3)View.GONE else View.VISIBLE
             call.visibility=group.visibility;confirm.visibility=group.visibility

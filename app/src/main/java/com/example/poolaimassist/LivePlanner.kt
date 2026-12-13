@@ -65,8 +65,22 @@ internal object LiveScene {
             if(id==8)id++
             val n=if(black)8 else id++
             result.add(Ball(n,v))
-            val stripe=whiteCount>total*.30
-            val solid=whiteCount<total*.16
+            var outerWhite=0;var outerTotal=0
+            for(j in -9..9)for(i in -9..9){
+                if(i*i+j*j !in 25..81)continue
+                val x=(b.x+i*t.radius/10).roundToInt()
+                val y=(b.y+j*t.radius/10).roundToInt()
+                if(x !in 0 until w||y !in 0 until h)continue
+                val c=p[y*w+x];val r=c shr 16 and 255;val g=c shr 8 and 255;val bl=c and 255
+                val hi=maxOf(r,g,bl);val lo=minOf(r,g,bl)
+                outerTotal++
+                if(lo>135&&hi-lo<60)outerWhite++
+            }
+            if(outerTotal==0)return null
+            val evidence=BallGroupEvidence.classify(whiteCount.toDouble()/total,
+                outerWhite.toDouble()/outerTotal,saturated.toDouble()/total)
+            val stripe=evidence==BallGroupEvidence.Group.STRIPE
+            val solid=evidence==BallGroupEvidence.Group.SOLID
             val number=if(black)8 else if(saturated>0)MatchVisuals.number(rs/saturated,gs/saturated,bs/saturated,whiteCount.toDouble()/total) else null
             if(if(group==4)number==lowest else !uncertain&&when(group){0->!black;1->!black&&solid;2->!black&&stripe;else->black})allowed.add(n)
         }
@@ -101,6 +115,7 @@ internal class LivePlanner {
             val g=generation
             task=worker.submit{
                 val shot=TrainingEngine.choose(old.balls,1200L,allowed=old.allowed,allowSpin=false,nine=old.nine)
+                    ?:TrainingEngine.safety(old.balls,old.allowed,600L)
                 val computed=shot?.let{
                     val r=TrainingEngine.simulate(old.balls,it.direction,it.power,true,spin=it.spin)
                     if(!r.settled||r.firstHit!=it.first||r.pots.containsKey(0))null
