@@ -22,6 +22,8 @@ class TrainingActivity:Activity(){
     private var balls:List<Ball> = emptyList()
     private var shot:Shot?=null
     private var pull=0f
+    private var aimAngle=0.0
+    private var showCue=true
     private var busy=false
     private var continuous=false
     private var generation=0
@@ -51,7 +53,7 @@ class TrainingActivity:Activity(){
         reset()
     }
     private fun reset(){
-        pending?.cancel(true);generation++;busy=false;continuous=false;autoButton.text="Oto oyna";shot=null;pull=0f
+        pending?.cancel(true);generation++;busy=false;continuous=false;autoButton.text="Oto oyna";shot=null;pull=0f;aimAngle=0.0;showCue=true
         val placed=mutableListOf(Ball(0,V(200.0,225.0)))
         for(id in listOf(1,2,3,4,5,6,8)){
             repeat(100){
@@ -80,28 +82,48 @@ class TrainingActivity:Activity(){
             runOnUiThread{
                 if(g!=generation||isFinishing)return@runOnUiThread
                 if(choice==null||result==null){stopAuto("Bu model güvenilir vuruş bulamadı.");return@runOnUiThread}
-                shot=choice;pull=0f
+                shot=choice;pull=0f;showCue=true
                 status.text="${choice.kind} • Hedef: ${choice.target} • Cep: ${choice.pocket+1} • Güç: %${choice.power} • ${searchMs} ms"
                 val started=now
-                val pullMs=300L
+                val fromAngle=aimAngle
+                val targetAngle=atan2(choice.direction.y,choice.direction.x)
+                val turn=atan2(sin(targetAngle-fromAngle),cos(targetAngle-fromAngle))
+                val observeMs=Random.nextLong(120L,301L)
+                val turnMs=(260+abs(turn)*155+Random.nextLong(0L,111L)).toLong()
+                val settleMs=Random.nextLong(120L,241L)
+                val pullMs=Random.nextLong(260L,431L)
+                val releaseMs=95L
+                val pullStart=observeMs+turnMs+settleMs
+                val releaseStart=pullStart+pullMs
+                val strikeMs=releaseStart+releaseMs
+                fun smooth(t:Double):Double {val u=t.coerceIn(0.0,1.0);return u*u*(3-2*u)}
                 val playbackMs=(result.frames.size*33.333).coerceIn(350.0,3000.0)
                 val animator=object:Runnable{
                     override fun run(){
                         if(g!=generation||isFinishing)return
                         val elapsed=now-started
-                        if(elapsed<pullMs){
-                            pull=(elapsed/pullMs.toFloat()).coerceIn(0f,1f)
+                        if(elapsed<strikeMs){
+                            aimAngle=when{
+                                elapsed<observeMs->fromAngle
+                                elapsed<observeMs+turnMs->fromAngle+turn*smooth((elapsed-observeMs).toDouble()/turnMs)
+                                else->targetAngle
+                            }
+                            pull=when{
+                                elapsed<pullStart->0f
+                                elapsed<releaseStart->smooth((elapsed-pullStart).toDouble()/pullMs).toFloat()
+                                else->(1-smooth((elapsed-releaseStart).toDouble()/releaseMs)).toFloat()
+                            }
                             board.invalidate();board.postOnAnimation(this);return
                         }
-                        shot=null
-                        val i=((elapsed-pullMs)/playbackMs*result.frames.size).toInt()
+                        aimAngle=targetAngle;shot=null;showCue=false
+                        val i=((elapsed-strikeMs)/playbackMs*result.frames.size).toInt()
                         if(i<result.frames.size){
                             balls=result.frames[i];board.invalidate();board.postOnAnimation(this)
                         }else{
-                            balls=result.balls;busy=false;board.invalidate()
+                            balls=result.balls;busy=false;showCue=true;pull=0f;board.invalidate()
                             status.text="${choice.kind} • %${choice.power} • Giren: ${result.pots.keys.joinToString()}"
                             if(continuous){
-                                board.postDelayed({if(g==generation&&continuous&&!busy)startShot()},250)
+                                board.postDelayed({if(g==generation&&continuous&&!busy)startShot()},Random.nextLong(240L,501L))
                             }
                         }
                     }
@@ -127,14 +149,15 @@ class TrainingActivity:Activity(){
             canvas.drawRect(0f,0f,900f,450f,paint)
             paint.color=0xff121719.toInt()
             for(p in TrainingEngine.pockets)canvas.drawCircle(p.x.toFloat(),p.y.toFloat(),20f,paint)
-            shot?.let{s->
+            if(showCue){
                 val cue=balls.firstOrNull{it.id==0}
                 if(cue!=null){
+                    val direction=V(cos(aimAngle),sin(aimAngle))
                     paint.color=0xffe3dcae.toInt();paint.strokeWidth=2f
-                    val end=cue.p+s.direction*110.0
+                    val end=cue.p+direction*110.0
                     canvas.drawLine(cue.p.x.toFloat(),cue.p.y.toFloat(),end.x.toFloat(),end.y.toFloat(),paint)
-                    val tip=cue.p-s.direction*(17.0+s.power*.75*pull)
-                    val butt=tip-s.direction*160.0
+                    val tip=cue.p-direction*(17.0+(shot?.power?:0)*.75*pull)
+                    val butt=tip-direction*160.0
                     paint.color=0xffe4be85.toInt();paint.strokeWidth=6f
                     canvas.drawLine(tip.x.toFloat(),tip.y.toFloat(),butt.x.toFloat(),butt.y.toFloat(),paint)
                 }
