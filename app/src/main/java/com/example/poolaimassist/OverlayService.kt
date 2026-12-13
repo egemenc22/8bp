@@ -38,6 +38,9 @@ class OverlayService : Service() {
     private var controlPanel: LinearLayout? = null
     @Volatile private var aimMode = 1
     @Volatile private var planGroup = -1
+    private var autoGroup:Int?=null
+    private var autoGroupCandidate:Int?=null
+    private var autoGroupFrames=0
     @Volatile private var callRule=ShotChecklist.CallRule.NONE
     @Volatile private var confirmedPlan:LivePlanner.Plan?=null
     @Volatile private var displayedPlan:LivePlanner.Plan?=null
@@ -105,6 +108,7 @@ class OverlayService : Service() {
             if(w!=lastW||h!=lastH){
                 table=null;tableTime=0;ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()
                 lastW=w;lastH=h
+                autoGroup=null;autoGroupCandidate=null;autoGroupFrames=0
             }
             if(table==null || now-tableTime>=1000L){
                 val old=table
@@ -147,15 +151,23 @@ class OverlayService : Service() {
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
             if(mode==3){
-                val scene=LiveScene.capture(pixels,w,h,bounds,ballCache,paths,planGroup)
+                val hud=MatchHud.read(pixels,w,h)
+                if(hud.group!=autoGroupCandidate){autoGroupCandidate=hud.group;autoGroupFrames=1}
+                else autoGroupFrames=(autoGroupFrames+1).coerceAtMost(3)
+                if(autoGroupFrames>=3)autoGroup=autoGroupCandidate
+                val resolvedGroup=if(planGroup==4)autoGroup else planGroup
+                val scene=if(hud.layout==MatchHud.Layout.NINE||resolvedGroup==null)null
+                    else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup)
                 val plan=livePlanner.offer(scene,now)
                 if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
-                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,MatchTouchController.ownTurn(pixels,w,h)) else null,callRule)
+                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN&&hud.layout==MatchHud.Layout.EIGHT,hud.turn==MatchHud.Turn.OTHER) else null,callRule)
                 val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
                 val armed=touch.isArmed()
                 autoButton?.post{autoButton?.text=if(armed)"Oto vur: acik" else "Oto vur: kapali"}
                 val label=when{
+                    hud.layout==MatchHud.Layout.NINE->"9 top: hedef sirasi henuz desteklenmiyor"
                     planGroup<0->"Plan: choose group"
+                    resolvedGroup==null->"Plan: top grubu belirsiz"
                     scene==null->"Plan: waiting for stable table"
                     plan==null->"Plan: calculating / no verified shot"
                     else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
@@ -242,8 +254,9 @@ class OverlayService : Service() {
         confirm.setOnClickListener { confirmedPlan=displayedPlan }
         group.setOnClickListener {
             touch.arm(false)
-            planGroup=(planGroup+1)%4
-            group.text=listOf("Open table","Solids","Stripes","Black only")[planGroup]
+            planGroup=(planGroup+1)%5
+            autoGroup=null;autoGroupCandidate=null;autoGroupFrames=0
+            group.text=listOf("Open table","Solids","Stripes","Black only","Auto group (beta)")[planGroup]
             livePlanner.clear()
         }
         fun choose(m:Int){

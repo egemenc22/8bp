@@ -8,7 +8,7 @@ import kotlin.math.*
 internal class MatchTouchController {
     data class Observation(val plan:LivePlanner.Plan,val paths:AimPaths,
         val table:TableGeometry,val scene:LiveScene.Scene,val sx:Float,val sy:Float,
-        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean)
+        val w:Int,val h:Int,val now:Long,val ownTurn:Boolean,val knownOtherTurn:Boolean=false)
     private enum class Phase { IDLE,CALL,AIM,WAIT,SHOT }
     @Volatile private var enabled=false
     @Volatile private var generation=0
@@ -54,7 +54,7 @@ internal class MatchTouchController {
         observation=o
         if(phase==Phase.WAIT){
             val now=o?.now?:android.os.SystemClock.elapsedRealtime()
-            when(shotCycle.observe(now,o?.ownTurn,o!=null&&shotScene?.matches(o.scene)==false,o!=null)){
+            when(shotCycle.observe(now,if(o?.ownTurn==true)true else if(o?.knownOtherTurn==true)false else null,o!=null&&shotScene?.matches(o.scene)==false,o!=null)){
                 ShotCycle.Decision.READY->{reset();status="Oto: yeni masa"}
                 ShotCycle.Decision.TIMEOUT->{arm(false);status="Oto: vurus dogrulanamadi"}
                 ShotCycle.Decision.WAIT->{status="Oto: vurus sonucu bekleniyor"}
