@@ -729,9 +729,9 @@ internal object CueOnlyDetector {
             val cx=ux-dot*tx;val cy=uy-dot*ty
             val speed=hypot(cx,cy)
             val cue=if(speed>.15f)AimLine(gx,gy,cx/speed,cy/speed)else null
-            return Result(AimPaths(target,cue,gx,gy,wx,wy),incoming)
+            return Result(AimPaths(target,cue,gx,gy,wx,wy,dx,dy),incoming)
         }
-        return Result(AimPaths(null,null,whiteX=wx,whiteY=wy),incoming)
+        return Result(AimPaths(null,null,whiteX=wx,whiteY=wy,aimX=dx,aimY=dy),incoming)
     }
 }
 

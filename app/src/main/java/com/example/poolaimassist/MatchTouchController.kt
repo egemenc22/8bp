@@ -38,7 +38,7 @@ internal class MatchTouchController {
     @Synchronized fun isArmed()=enabled
     @Synchronized fun invalidate(){
         observation=null;stableAim=0
-        if(phase!=Phase.WAIT&&phase!=Phase.SHOT){generation++;busy=false;phase=Phase.IDLE;plan=null;called=false;calledRule=null}
+        if(!busy&&phase!=Phase.WAIT&&phase!=Phase.SHOT){generation++;phase=Phase.IDLE;plan=null;called=false;calledRule=null;callBefore=null}
     }
     private fun reset(){
         observation=null;phase=Phase.IDLE;busy=false;plan=null;called=false;calledRule=null;callBefore=null;callDeadline=0L
@@ -49,7 +49,7 @@ internal class MatchTouchController {
         val latest=observation?:return false
         return enabled&&g==generation&&latest.ownTurn&&
             android.os.SystemClock.elapsedRealtime()-latest.now<=450L&&
-            old.scene.matches(latest.scene)
+            latest.plan===old.plan&&old.scene.matches(latest.scene)
     }
     @Synchronized fun update(o:Observation?,rule:ShotChecklist.CallRule){
         if(!enabled)return
@@ -108,7 +108,8 @@ internal class MatchTouchController {
         if(abs(error)>.25){
             stableAim=0
             if(corrections++>=14){arm(false);status="Oto: aci kalibrasyonu basarisiz";return}
-            val theta=atan2(o.paths.ghostY-o.paths.whiteY.toDouble(),o.paths.ghostX-o.paths.whiteX.toDouble())
+            val direction=ShotChecklist.screenDirection(o.paths)?:return
+            val theta=atan2(direction.y,direction.x)
             val radius=90.0*o.w/1536.0
             val start=theta+PI
             val step=(error/gain).coerceIn(-30.0,30.0)

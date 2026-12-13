@@ -42,7 +42,7 @@ internal object TrainingEngine {
         operator fun times(k:Double)=V(x*k,y*k)
         fun dot(o:V)=x*o.x+y*o.y
         fun len()=hypot(x,y)
-        fun unit():V?=len().let{if(it<1e-8)null else this*(1/it)}
+        fun unit():V?=len().let{if(!it.isFinite()||it<1e-8)null else this*(1/it)}
     }
     data class Ball(val id:Int,val p:V)
     data class Shot(val kind:String,val first:Int,val target:Int,val pocket:Int,
@@ -288,6 +288,7 @@ internal object TrainingEngine {
         val cue=balls.firstOrNull{it.id==0}?:return null
         val objects=balls.filter{it.id!=0}
         val legal=if(allowed!=null)objects.filter{it.id in allowed}else if(objects.any{it.id!=8})objects.filter{it.id!=8}else objects
+        val searchDeadline=deadline-budgetMs.coerceAtMost(5000L)*220_000L
         val candidates=ArrayList<Shot>()
         fun propose(first:Ball,target:Ball,pi:Int,path:List<V>,tail:List<V>,kind:String){
             val out=(path[1]-first.p).unit()?:return
@@ -317,8 +318,8 @@ internal object TrainingEngine {
             val rank=transfer*100-(cueTravel+objectTravel)*.025-(if(kind=="Çift Bant")24 else if(kind=="Bant")12 else if(kind=="Kombinasyon")18 else 0)
             candidates.add(Shot(kind,first.id,target.id,pi,dir,power,listOf(cue.p,ghost)+path+tail,rank))
         }
-        for(first in legal)for((pi,pocket) in pockets.withIndex()){
-            if(expired())return null
+        candidatesLoop@ for(first in legal)for((pi,pocket) in pockets.withIndex()){
+            if(expired()||System.nanoTime()>=searchDeadline)break@candidatesLoop
             if((pocket-first.p).len()<R)continue
             propose(first,first,pi,listOf(first.p,pocket),emptyList(),"Düz")
             for(wall in 0..3){
@@ -332,7 +333,7 @@ internal object TrainingEngine {
                     propose(first,first,pi,listOf(first.p,q1,q2,pocket),emptyList(),"Çift Bant")
                 }
             }
-            for(target in legal.filter{it.id!=first.id}){
+            for(target in (if(nine)objects else legal).filter{it.id!=first.id}){
                 val d=(pocket-target.p).unit()?:continue
                 val hit=target.p-d*(2*R)
                 if(!inside(hit)||(hit-first.p).len()<1)continue
@@ -348,18 +349,17 @@ internal object TrainingEngine {
             !r.pots.containsKey(0)&&r.pots[c.target]==c.pocket&&
             (nine||c.target==8||!r.pots.containsKey(8))
         fun check(c:Shot,power:Int,offset:Double,spin:Spin=Spin()){
-            if(expired()||attempts>=64||successes.size>=8)return
+            if(expired()||System.nanoTime()>=searchDeadline||attempts>=64||successes.size>=8)return
             attempts++
             val theta=atan2(c.direction.y,c.direction.x)+offset
             val d=V(cos(theta),sin(theta))
-            val r=simulate(balls,d,power,deadlineNanos=deadline,expectedFirst=c.first,profile=profile,spin=spin)
+            val r=simulate(balls,d,power,deadlineNanos=searchDeadline,expectedFirst=c.first,profile=profile,spin=spin)
             if(!valid(c,r))return
             val value=c.score-power*.035-abs(offset)*300+nextPosition(r.balls)
             successes.add(c.copy(direction=d,power=power,score=value,spin=spin))
         }
         // Reserve part of the time for checking sensitivity once a pot exists.
         val nominalDeadline=deadline-budgetMs.coerceAtMost(5000L)*350_000L
-        val searchDeadline=deadline-budgetMs.coerceAtMost(5000L)*180_000L
         for(c in ranked){
             if(expired()||System.nanoTime()>=searchDeadline||(successes.isNotEmpty()&&(successes.size>=6||System.nanoTime()>=nominalDeadline)))break
             check(c,c.power,0.0)
@@ -402,9 +402,10 @@ internal object TrainingEngine {
             if(tested==0)continue
             // Untested variants never count as successes. Prioritize stability
             // over a narrow, nominally perfect path.
-            val adjusted=c.copy(score=c.score+40.0*passed/variants.size-12.0*(tested-passed),
+            val adjusted=c.copy(score=c.score+40.0*passed/variants.size-12.0*(variants.size-passed),
                 verifiedVariants=passed,testedVariants=tested)
-            if(robustBest==null||adjusted.score>robustBest.score)robustBest=adjusted
+            if(robustBest==null||adjusted.verifiedVariants>robustBest.verifiedVariants||
+                (adjusted.verifiedVariants==robustBest.verifiedVariants&&adjusted.score>robustBest.score))robustBest=adjusted
         }
         best=robustBest?:best
         if(best!=null)return best

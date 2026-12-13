@@ -10,12 +10,17 @@ internal object ShotChecklist {
         pocket in 0..5 && (rule==CallRule.ALL || (rule==CallRule.BLACK&&target==8))
     fun pocket(table:TableGeometry,index:Int):Pair<Float,Float>? =
         table.pockets.getOrNull(index)
-    fun angleError(paths:AimPaths,plan:LivePlanner.Plan):Double? {
+    fun screenDirection(paths:AimPaths):V? {
+        if(paths.aimX.isFinite()&&paths.aimY.isFinite())
+            V(paths.aimX.toDouble(),paths.aimY.toDouble()).unit()?.let{return it}
         if(!paths.whiteX.isFinite()||!paths.whiteY.isFinite()||
             !paths.ghostX.isFinite()||!paths.ghostY.isFinite())return null
+        return V((paths.ghostX-paths.whiteX).toDouble(),(paths.ghostY-paths.whiteY).toDouble()).unit()
+    }
+    fun angleError(paths:AimPaths,plan:LivePlanner.Plan):Double? {
         val map=plan.scene.map
-        val observed=(map.toModel(paths.ghostX,paths.ghostY)-
-            map.toModel(paths.whiteX,paths.whiteY)).unit()?:return null
+        val ray=screenDirection(paths)?:return null
+        val observed=V(ray.x*map.sx,ray.y*map.sy).unit()?:return null
         return difference(observed,plan.shot.direction)
     }
     fun difference(observed:V,target:V):Double =

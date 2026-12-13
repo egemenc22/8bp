@@ -16,6 +16,7 @@ class PoolTouchService : AccessibilityService() {
             private set
     }
     private val main=Handler(Looper.getMainLooper())
+    private var dispatchInFlight=false
     override fun onServiceConnected(){super.onServiceConnected();current=this}
     override fun onAccessibilityEvent(event:AccessibilityEvent?){}
     override fun onInterrupt(){current=null}
@@ -26,7 +27,7 @@ class PoolTouchService : AccessibilityService() {
     internal fun gesture(points:List<Pair<Float,Float>>,duration:Long,
         permitted:()->Boolean,done:(Boolean)->Unit){
         main.post{
-            if(Build.VERSION.SDK_INT<24||current!==this||!gameActive()||!permitted()||
+            if(Build.VERSION.SDK_INT<24||current!==this||dispatchInFlight||!gameActive()||!permitted()||
                 points.isEmpty()||points.any{!it.first.isFinite()||!it.second.isFinite()}){
                 done(false);return@post
             }
@@ -37,7 +38,8 @@ class PoolTouchService : AccessibilityService() {
             val g=GestureDescription.Builder().addStroke(
                 GestureDescription.StrokeDescription(path,0,duration)).build()
             val finished=java.util.concurrent.atomic.AtomicBoolean(false)
-            fun finish(ok:Boolean){if(finished.compareAndSet(false,true))done(ok)}
+            dispatchInFlight=true
+            fun finish(ok:Boolean){if(finished.compareAndSet(false,true)){dispatchInFlight=false;done(ok)}}
             try{
                 val dispatched=dispatchGesture(g,object:GestureResultCallback(){
                     override fun onCompleted(gestureDescription:GestureDescription?){finish(true)}

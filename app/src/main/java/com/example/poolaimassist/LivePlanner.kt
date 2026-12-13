@@ -103,6 +103,8 @@ internal class LivePlanner {
                     val r=TrainingEngine.simulate(old.balls,it.direction,it.power,true,spin=it.spin)
                     if(!r.settled||r.firstHit!=it.first||r.pots.containsKey(0))null
                     else if(it.pocket>=0&&r.pots[it.target]!=it.pocket)null
+                    else if(!old.nine&&it.target!=8&&r.pots.containsKey(8))null
+                    else if(it.pocket<0&&r.pots.isNotEmpty())null
                     else {
                         val segments=ArrayList<BankGeometry.Segment>()
                         val ids=setOf(0,it.first,it.target)

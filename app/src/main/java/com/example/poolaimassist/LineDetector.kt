@@ -3,7 +3,7 @@ package com.example.poolaimassist
 import kotlin.math.*
 
 internal data class AimLine(val x: Float, val y: Float, val dx: Float, val dy: Float, val centerX: Float = x, val centerY: Float = y)
-internal data class AimPaths(val target: AimLine?, val cue: AimLine?, val ghostX:Float=Float.NaN,val ghostY:Float=Float.NaN,val whiteX:Float=Float.NaN,val whiteY:Float=Float.NaN)
+internal data class AimPaths(val target: AimLine?, val cue: AimLine?, val ghostX:Float=Float.NaN,val ghostY:Float=Float.NaN,val whiteX:Float=Float.NaN,val whiteY:Float=Float.NaN,val aimX:Float=Float.NaN,val aimY:Float=Float.NaN)
 
 /** Locate the contact ring, then follow the short, dark-bordered guide away from it. */
 internal object LineDetector {
@@ -250,7 +250,7 @@ internal object LineDetector {
                     // Start at the measured contact point. BankGeometry clamps
                     // a small overshoot and reflects even at zero travel.
                     return AimPaths(null,AimLine(gx.toFloat(),gy.toFloat(),inX.toFloat(),inY.toFloat()),
-                        gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
+                        gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat(),inX.toFloat(),inY.toFloat())
                 }
                 return null
             }
@@ -379,7 +379,7 @@ internal object LineDetector {
             val speed=hypot(ux,uy)
             if(speed>.15)cue=AimLine(gx.toFloat(),gy.toFloat(),(ux/speed).toFloat(),(uy/speed).toFloat())
         }
-        return AimPaths(target,cue,gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat())
+        return AimPaths(target,cue,gx.toFloat(),gy.toFloat(),whiteX.toFloat(),whiteY.toFloat(),inX.toFloat(),inY.toFloat())
     }
 }
 
