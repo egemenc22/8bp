@@ -281,13 +281,13 @@ internal object TrainingEngine {
         val pocketRisk=pockets.minOf{(it-cue.p).len()}
         return best-(if(pocketRisk<3*R)6.0 else 0.0)
     }
-    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT):Shot?{
+    fun choose(balls:List<Ball>,budgetMs:Long=1200L,profile:Profile=DEFAULT,allowed:Set<Int>?=null):Shot?{
         if(budgetMs<=0)return null
         val deadline=System.nanoTime()+budgetMs.coerceAtMost(5000L)*1_000_000L
         fun expired()=Thread.currentThread().isInterrupted||System.nanoTime()>=deadline
         val cue=balls.firstOrNull{it.id==0}?:return null
         val objects=balls.filter{it.id!=0}
-        val legal=if(objects.any{it.id!=8})objects.filter{it.id!=8}else objects
+        val legal=if(allowed!=null)objects.filter{it.id in allowed}else if(objects.any{it.id!=8})objects.filter{it.id!=8}else objects
         val candidates=ArrayList<Shot>()
         fun propose(first:Ball,target:Ball,pi:Int,path:List<V>,tail:List<V>,kind:String){
             val out=(path[1]-first.p).unit()?:return
