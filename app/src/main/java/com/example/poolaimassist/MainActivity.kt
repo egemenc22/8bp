@@ -47,13 +47,20 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 120, 48, 48)
+            setPadding(32, 20, 32, 20)
         }
 
         statusText = TextView(this).apply {
             textSize = 16f
             text = "1) Grant \"draw over other apps\"\n2) Tap Start and share the entire screen\n3) Switch to your pool game in landscape\n4) Tap Stop when finished. No calibration required."
         }
+        root.addView(Button(this).apply {
+            text = "Otomatik antrenman"
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, OverlayService::class.java))
+                startActivity(Intent(this@MainActivity, TrainingActivity::class.java))
+            }
+        })
         root.addView(statusText)
 
         val overlayPermBtn = Button(this).apply {
