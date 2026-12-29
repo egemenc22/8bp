@@ -55,15 +55,17 @@ internal object LineDetector {
                 if(v>bestVotes){bestVotes=v;gx=xx;gy=yy}
             }
         }
-        if(bestVotes<offsets.size*.38) return null
+        if(bestVotes<offsets.size*.30) return null
         // A true contact ring has a hollow interior; solid white balls and
         // numbered stripes should not win the circle vote.
         var ringScore=Double.NEGATIVE_INFINITY
-        val minVotes=max(8,(offsets.size*.38).toInt())
+        val minVotes=max(8,(offsets.size*.30).toInt())
         val peakRadius=max(2,(3*s).roundToInt())
         for(yy in t until b) for(xx in l until r) {
             val v=votes[yy*w+xx]
-            if(v<minVotes)continue
+            val nearRail=xx<table.left+table.radius||xx>table.right-table.radius||
+                yy<table.top+table.radius||yy>table.bottom-table.radius
+            if(v<minVotes||(!nearRail&&v<offsets.size*.38))continue
             var peak=true
             for(j in max(t,yy-peakRadius)..min(b-1,yy+peakRadius)) {
                 for(i in max(l,xx-peakRadius)..min(r-1,xx+peakRadius)) {
@@ -83,15 +85,15 @@ internal object LineDetector {
             var ring=0;var visible=0
             for(k in 0 until 32) {
                 val a=k*2*PI/32
-                var on=false
+                var on=false;var sampled=false
                 for(rad in 12..16) {
                     val i=index(xx+cos(a)*rad*s,yy+sin(a)*rad*s)
-                    if(i>=0){if(mask[i].toInt()!=0)on=true}
+                    if(i>=0){sampled=true;if(mask[i].toInt()!=0)on=true}
                 }
                 if(on)ring++
-                visible++
+                if(sampled)visible++
             }
-            if(ring<visible*.45)continue
+            if(visible<18||ring<visible*(if(nearRail) .38 else .45))continue
             val score=v.toDouble()/offsets.size+ring/32.0-filled.toDouble()/inner-(if(solid) .55 else 0.0)
             if(score>ringScore){ringScore=score;gx=xx;gy=yy}
         }
@@ -181,6 +183,15 @@ internal object LineDetector {
                     if(score>bestClose){bestClose=score;whiteX=x.toDouble();whiteY=y.toDouble();incomingAngle=atan2(uy,ux)}
                 }
             if(bestClose==0.0)return null
+        }
+        // Snap to a verified white-ball centre for longer baselines;
+        // a pixel-sized centroid error otherwise grows on diagonal contacts.
+        val whiteCentre=balls.filter{hypot(it.x-whiteX,it.y-whiteY)<7*s &&
+            whiteness(it.x.roundToInt(),it.y.roundToInt())>.72}
+            .minByOrNull{hypot(it.x-whiteX,it.y-whiteY)}
+        if(whiteCentre!=null&&hypot(whiteCentre.x-gx,whiteCentre.y-gy)>35*s){
+            whiteX=whiteCentre.x.toDouble();whiteY=whiteCentre.y.toDouble()
+            incomingAngle=atan2(whiteY-gy,whiteX-gx)
         }
         val inX=-cos(incomingAngle);val inY=-sin(incomingAngle)
         val railLeft=table.left.toDouble();val railRight=table.right.toDouble()
@@ -602,7 +613,9 @@ internal object ContactGeometry {
         val discriminant=diameter*diameter-cross*cross
         if(discriminant<=diameter*diameter*1e-6f)return null
         val d=along-sqrt(discriminant)
-        if(d< -diameter*.20f)return null
+        // Slight overlap is a normal centre-estimation error in touching
+        // balls. Only accept it while approaching the actual contact normal.
+        if(d< -diameter*.25f)return null
         return max(0f,d)
     }
 }
