@@ -93,4 +93,15 @@ class ChainCollisionTest {
         assertTrue(p.primary.pocket)
         assertEquals(1,p.primary.segments.size)
     }
+
+    @Test fun fullPowerIsFixedAndScalesWithTable(){
+        assertEquals(100,CollisionGeometry.PREVIEW_POWER_PERCENT)
+        val full=CollisionGeometry.previewRange(table)
+        assertEquals(5500f,full,.01f)
+        assertEquals(full*.5f,CollisionGeometry.previewRange(table.scaled(.5f,.5f)),.01f)
+        val a=AimPaths(AimLine(200f,200f,1f,0f),null,200f,200f,100f,200f,1f,0f)
+        val ranges=CollisionGeometry.ranges(a,table,emptyList(),true)
+        assertEquals((full-100f)*.94f,ranges.first,.01f)
+        assertEquals(0f,ranges.second,.01f)
+    }
 }

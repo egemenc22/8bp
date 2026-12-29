@@ -390,10 +390,16 @@ internal object CollisionGeometry {
     }
 
     // Range is proportional to kinetic energy under constant rolling resistance.
-    // Nominal extended preview, not a measurement of the power slider.
+    // Fixed 100% input. Full-power rolling distance is an estimate in table widths.
+    const val PREVIEW_POWER_PERCENT=100
+    private const val FULL_POWER_WIDTHS=5.5f
+    fun previewRange(t:TableGeometry):Float{
+        val speed=PREVIEW_POWER_PERCENT/100f
+        return (t.right-t.left)*FULL_POWER_WIDTHS*speed*speed
+    }
     fun ranges(paths:AimPaths,t:TableGeometry,incoming:List<BankGeometry.Segment>,preview:Boolean=false):Pair<Float,Float>{
         val width=t.right-t.left
-        var budget=(if(preview)3.65f else 1.38f)*width
+        var budget=if(preview)previewRange(t) else 1.38f*width
         var dx=paths.aimX;var dy=paths.aimY
         if(incoming.isNotEmpty()){
             for((i,seg) in incoming.withIndex()){
@@ -638,7 +644,7 @@ internal object CueOnlyDetector {
         val wx=fine.ball.x;val wy=fine.ball.y
         val dx=-cos(fine.angle).toFloat();val dy=-sin(fine.angle).toFloat()
         val ray=CollisionGeometry.trace(AimLine(wx,wy,dx,dy),table,emptyList(),
-            3.65f*(table.right-table.left),false,true).primary
+            CollisionGeometry.previewRange(table),false,true).primary
         val obstacles=balls.filter{hypot(it.x-wx,it.y-wy)>table.radius*1.4f}
         val incoming=ArrayList<BankGeometry.Segment>()
         val diameter=2*table.radius
