@@ -821,7 +821,7 @@ internal object ClothPrint {
             // body, deep shadow, white stripe or specular highlight.
             val k=m.toFloat()/peak
             if(k<.46f || m>peak+34 || maxOf(abs(red-a*k),abs(green-b*k),abs(blue-c*k))>34f)
-                if(++strong>=5)return false
+                if(++strong>=19)return false
         }
         return true
     }

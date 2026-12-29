@@ -24,6 +24,8 @@ class PocketPrintTest {
             return ClothPrint.matches(p,1536,691,t,660.0,395.0)
         }
         assertTrue(checkColor(0x266181))
+        for(i in -12..12)for(j in 0..3)p[(395+i/2+j)*1536+660+i]=0xed55ff
+        assertTrue(ClothPrint.matches(p,1536,691,t,660.0,395.0))
         assertFalse(checkColor(0x101015))
         assertFalse(checkColor(0xf0f0f0))
         assertFalse(checkColor(0xab1616))
