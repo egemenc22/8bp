@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Durdurmak için bildirimi veya bu ekranı kullan."
+            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Oyun içindeki Start/Stop düğmesini sürükleyebilirsin. Tamamen kapatmak için bildirimi veya bu ekranı kullan."
         }
         root.addView(statusText)
 
@@ -76,7 +76,10 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if(savedInstanceState==null && intent.getBooleanExtra("resumeGuide",false)){
+            intent.removeExtra("resumeGuide")
+            startFlow()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
@@ -106,3 +109,4 @@ class MainActivity : AppCompatActivity() {
         projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
     }
 }
+

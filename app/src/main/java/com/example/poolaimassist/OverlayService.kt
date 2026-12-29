@@ -29,7 +29,7 @@ class OverlayService : Service() {
         private const val CHANNEL_ID = "pool_aim_assist_channel"
         private const val NOTIFICATION_ID = 1
     }
-    private var projection: MediaProjection? = null
+    @Volatile private var projection: MediaProjection? = null
     private var capture: CaptureEngine? = null
     private var windowManager: WindowManager? = null
     private var guide: ExtensionView? = null
@@ -60,10 +60,14 @@ class OverlayService : Service() {
             val p = manager.getMediaProjection(resultCode, resultData)
             projection = p
             p.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() { stopSelf() }
+                override fun onStop() { if(projection===p) disconnect() }
             }, Handler(Looper.getMainLooper()))
-            addWindows()
-            capture = CaptureEngine(this, p) { bitmap -> processFrame(bitmap) }
+            if(guide==null)addWindows()
+            panel?.text="Stop"
+            lastFrame=android.os.SystemClock.elapsedRealtime()
+            main.removeCallbacks(watch)
+            main.postDelayed(watch,500)
+            capture = CaptureEngine(this, p) { bitmap -> if(projection===p) processFrame(bitmap,p) else bitmap.recycle() }
             capture?.start()
         } catch (e: Exception) {
             android.util.Log.e("LineExtender", "Could not start screen capture", e)
@@ -72,7 +76,9 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun processFrame(bitmap: Bitmap) {
+    private fun processFrame(bitmap: Bitmap, session:MediaProjection) {
+        lastFrame=android.os.SystemClock.elapsedRealtime()
+        if(resetScene){lastW=0;resetScene=false}
         var sampled = bitmap
         try {
             if (bitmap.width <= bitmap.height) {
@@ -114,7 +120,7 @@ class OverlayService : Service() {
             }
             val age=now-ballTime
             if(ballTime==0L||age>=150L||(changed&&age>=65L)){
-                ballCache=CollisionGeometry.scan(pixels,w,h,bounds)
+                ballCache=CollisionGeometry.scan(pixels,w,h,bounds).filterNot { ClothPrint.matches(pixels,w,h,bounds,it.x.toDouble(),it.y.toDouble()) }
                 ballStamp=ballCache.map { SceneStability.sample(pixels,w,h,it,bounds.radius) }
                 ballTime=android.os.SystemClock.elapsedRealtime()
             }else if(changed){
@@ -143,6 +149,7 @@ class OverlayService : Service() {
                 (!paths.whiteX.isFinite() || hypot(b.x-paths.whiteX,b.y-paths.whiteY)>bounds.radius*1.25f)
             }.map { BallDot(it.x*sx,it.y*sy) }
             val incoming=noGuide?.incoming.orEmpty().map { BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy) }
+            if(projection!==session)return
             guide?.update(paths.copy(target=paths.target?.let { scaled(it) },cue=paths.cue?.let { scaled(it) },whiteX=paths.whiteX*sx,whiteY=paths.whiteY*sy,ghostX=paths.ghostX*sx,ghostY=paths.ghostY*sy,aimX=paths.aimX*sx,aimY=paths.aimY*sy),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
@@ -173,16 +180,81 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= 28) params.layoutInDisplayCutoutMode =
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(v, params)
+        val d=resources.displayMetrics.density
+        val lp=WindowManager.LayoutParams((76*d).toInt(),(40*d).toInt(),type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT)
+        lp.gravity=Gravity.TOP or Gravity.START
+        lp.x=(8*d).toInt();lp.y=(8*d).toInt()
+        val button=android.widget.TextView(this).apply {
+            gravity=Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize=15f
+            background=android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xdd152333.toInt());cornerRadius=12*d
+            }
+            setOnClickListener {
+                if(projection!=null)disconnect()
+                else startActivity(Intent(this@OverlayService,MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra("resumeGuide",true))
+            }
+        }
+        var x=0f;var y=0f;var ox=0;var oy=0;var drag=false
+        button.setOnTouchListener { view,e ->
+            when(e.actionMasked){
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    x=e.rawX;y=e.rawY;ox=lp.x;oy=lp.y;drag=false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx=e.rawX-x;val dy=e.rawY-y
+                    if(hypot(dx,dy)>6*d)drag=true
+                    if(drag){
+                        lp.x=(ox+dx).roundToInt().coerceIn(0,max(0,v.width-view.width))
+                        lp.y=(oy+dy).roundToInt().coerceIn(0,max(0,v.height-view.height))
+                        wm.updateViewLayout(view,lp)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP -> if(!drag)view.performClick()
+            }
+            true
+        }
+        panel=button
+        wm.addView(button,lp)
     }
 
-    private fun buildNotification(): Notification {
+    private var panel:android.widget.TextView?=null
+    private val main=Handler(Looper.getMainLooper())
+    @Volatile private var lastFrame=0L
+    @Volatile private var resetScene=true
+    private val watch=object:Runnable{
+        override fun run(){
+            if(projection==null)return
+            val age=android.os.SystemClock.elapsedRealtime()-lastFrame
+            if(age>850)guide?.update(null,0,0)
+            if(age>4500)disconnect() else main.postDelayed(this,300)
+        }
+    }
+    private fun disconnect(){
+        main.removeCallbacks(watch)
+        val old=projection
+        projection=null
+        resetScene=true
+        guide?.update(null,0,0)
+        panel?.text="Start"
+        runCatching { capture?.stop() }
+        capture=null
+        runCatching { old?.stop() }
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID,buildNotification(true))
+    }
+
+    private fun buildNotification(paused:Boolean=false): Notification {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "Line Extender", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Line Extender")
-            .setContentText("Çizgi açık")
+            .setContentText(if(paused)"Çizgi kapalı • Start ile yeniden başlat" else "Çizgi açık")
             .addAction(android.R.drawable.ic_media_pause,"Durdur",PendingIntent.getService(this,0,
                 Intent(this,OverlayService::class.java).setAction("STOP_GUIDE"),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -192,7 +264,9 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        capture?.stop()
+        main.removeCallbacks(watch)
+        panel?.let { runCatching { windowManager?.removeView(it) } }
+        runCatching { capture?.stop() }
         capture = null
         guide?.let { runCatching { windowManager?.removeView(it) } }
         projection?.stop()
@@ -822,3 +896,4 @@ internal object SceneStability {
             }
     }
 }
+

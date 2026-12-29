@@ -205,6 +205,7 @@ internal object LineDetector {
         // A cached ball is only a candidate; require solid ball interior in
         // the current frame, not a hollow aiming ring or a guide crossing.
         fun solidBall(x:Double,y:Double):Boolean {
+            if(ClothPrint.matches(p,w,h,table,x,y))return false
             var filled=0;var total=0
             for(j in -8..8 step 2)for(i in -8..8 step 2)if(i*i+j*j<=64){
                 val idx=index(x+i*s,y+j*s)
@@ -444,6 +445,19 @@ internal object BankGeometry {
                 val along=vx*dx+vy*dy
                 val cross=abs(vx*dy-vy*dx)
                 val mouth=if(abs(px-(left+right)/2)<s*8) 23*s else 26*s
+                // The rails describe the ball centre, inset from the actual jaws.
+                // Continue through the opening only when heading into the throat.
+                val side=abs(px-(left+right)/2)<8*s
+                val outwardY=if(py<(top+bottom)/2) -dy else dy
+                val outwardX=if(px<(left+right)/2) -dx else dx
+                val open=if(side) hitY && outwardY>.38f && abs(px-ex)<22*s && cross<17*s
+                    else outwardX>.08f && outwardY>.08f && abs(px-ex)<49*s &&
+                        abs(py-ey)<49*s && cross<19*s
+                if(open && along>=dist && along-dist<=68*s && along<pocketDist){
+                    pocketDist=along
+                    marginal=cross>11*s || !PocketConfidence.central(cross,travel+along,s,step)
+                    continue
+                }
                 if(along>=0f && along<=dist+60*s && cross<mouth &&
                     hypot(px-ex,py-ey)<=mouth+6*s) {
                     val entry=along-sqrt(max(0f,mouth*mouth-cross*cross))
@@ -459,7 +473,7 @@ internal object BankGeometry {
             // Require an actual detected pocket and a compatible exit ray.
             // Uncertain near-jaw shots retain a geometric rebound instead
             // of being unconditionally terminated as a successful pocket.
-            val end=if(pocketDist.isFinite())pocketDist.coerceIn(0f,max(0f,dist)) else max(0f,dist)
+            val end=if(pocketDist.isFinite())pocketDist else max(0f,dist)
             val startGap=0f
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
             if(pocketDist.isFinite())return Route(result,true,marginal)
@@ -775,5 +789,40 @@ internal object CushionVision {
             hypot(prior.pockets[it].first-pockets[it].first,prior.pockets[it].second-pockets[it].second)>18*s
         })return null
         return TableGeometry(l+r,t+r,rr-r,b-r,r,pockets)
+    }
+}
+
+
+internal object ClothPrint {
+    fun matches(p:IntArray,w:Int,h:Int,t:TableGeometry,x:Double,y:Double):Boolean {
+        if(abs(x-(t.left+t.right)/2)>(t.right-t.left)*.225 ||
+           abs(y-(t.top+t.bottom)/2)>(t.bottom-t.top)*.24)return false
+        val r=t.radius.toDouble()
+        fun sample(i:Int,j:Int):Int {
+            val u=(x+i*r/5).roundToInt().coerceIn(0,w-1)
+            val v=(y+j*r/5).roundToInt().coerceIn(0,h-1)
+            return p[v*w+u]
+        }
+        val outer=IntArray(16){i->
+            val a=i*Math.PI/8
+            sample((8*cos(a)).roundToInt(),(8*sin(a)).roundToInt())
+        }
+        fun median(k:Int)=outer.map{(it shr k) and 255}.sorted()[8]
+        val a=median(16);val b=median(8);val c=median(0)
+        val peak=maxOf(a,b,c)
+        if(peak<65)return false
+        var strong=0
+        for(i in -4..4)for(j in -4..4){
+            if(i*i+j*j>16)continue
+            val q=sample(i,j)
+            val red=q shr 16 and 255;val green=q shr 8 and 255;val blue=q and 255
+            val m=maxOf(red,green,blue)
+            // Printed ink preserves cloth hue. A real ball has a coloured
+            // body, deep shadow, white stripe or specular highlight.
+            val k=m.toFloat()/peak
+            if(k<.46f || m>peak+34 || maxOf(abs(red-a*k),abs(green-b*k),abs(blue-c*k))>34f)
+                if(++strong>=5)return false
+        }
+        return true
     }
 }
