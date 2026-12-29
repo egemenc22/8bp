@@ -56,6 +56,42 @@ internal object ForbiddenGuide {
         if(markers.isEmpty())return null
         val whites=blobs(::white).filter{
             it.area>=r*r*1.65&&abs(it.width-it.height)<r*.45
+        }.toMutableList()
+        // White ball and the rendered white guide can be one connected
+        // component. Detect the circular solid core independently of that line.
+        fun isWhite(x:Double,y:Double):Boolean{
+            val xx=x.roundToInt();val yy=y.roundToInt()
+            return xx in 0 until w&&yy in 0 until h&&white(p[yy*w+xx])
+        }
+        fun diskScore(x:Double,y:Double):Double{
+            if(!isWhite(x,y))return 0.0
+            var core=0;var edge=0;var outer=0
+            for(i in 0 until 24){
+                val a=i*PI/12;val ux=cos(a);val uy=sin(a)
+                if(isWhite(x+ux*r*.65,y+uy*r*.65))core++
+                if(isWhite(x+ux*r*.88,y+uy*r*.88))edge++
+                if(isWhite(x+ux*r*1.13,y+uy*r*1.13))outer++
+            }
+            if(core<22||edge<16||outer>8)return 0.0
+            return core+edge-outer*.8
+        }
+        val stride=max(2,(r*.23).roundToInt())
+        for(y in top..bottom step stride)for(x in left..right step stride){
+            if(diskScore(x.toDouble(),y.toDouble())<=0)continue
+            var bx=x;var by=y;var best=0.0
+            for(yy in y-stride..y+stride)for(xx in x-stride..x+stride){
+                val q=diskScore(xx.toDouble(),yy.toDouble())
+                if(q>best){best=q;bx=xx;by=yy}
+            }
+            if(best<=0||whites.any{hypot(it.x-bx,it.y-by)<r})continue
+            var sx=0.0;var sy=0.0;var count=0
+            val rr=r.roundToInt()
+            for(yy in by-rr..by+rr)for(xx in bx-rr..bx+rr){
+                if(hypot((xx-bx).toDouble(),(yy-by).toDouble())<=r&&isWhite(xx.toDouble(),yy.toDouble())){
+                    sx+=xx;sy+=yy;count++
+                }
+            }
+            if(count>r*r*1.65)whites.add(Blob(sx/count,sy/count,2*rr,2*rr,count))
         }
         fun lum(x:Double,y:Double):Int{
             val xx=x.roundToInt();val yy=y.roundToInt()
