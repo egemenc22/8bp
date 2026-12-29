@@ -349,11 +349,17 @@ internal object LineDetector {
         val fittedAngle=atan2(dy+dx*slope,dx-dy*slope)
         val deviation=abs(atan2(sin(fittedAngle-normal),cos(fittedAngle-normal)))
         val acceptFit=fit!=null && deviation<=10*PI/180 && abs(fit.first)<=3*s
-        val tx=if(acceptFit)cos(fittedAngle) else cos(normal)
-        val ty=if(acceptFit)sin(fittedAngle) else sin(normal)
-        // The target trajectory always passes through the ball centre.
-        // The measured short guide refines direction only, never translation.
-        val cx=objX;val cy=objY
+        // Fit the bright spine in pixel coordinates. Repeated rounded
+        // samples from the narrow search ray bias shallow diagonals.
+        val spine=if(acceptFit && samples.size>=20)
+            GuideSpine.fit(light,mask,w,h,objX,objY,fittedAngle,s,samples.last().t)
+            else null
+        val direction=spine?.angle ?: if(acceptFit) fittedAngle else normal
+        val tx=cos(direction); val ty=sin(direction)
+        // Use the same axis for drawing and for the swept-circle collision.
+        // Correct only the transverse component of the measured centre.
+        val shift=spine?.offset ?: 0.0
+        val cx=objX-ty*shift;val cy=objY+tx*shift
         val reach=if(!acceptFit||samples.isEmpty())table.radius.toDouble() else max(table.radius.toDouble(),samples.last().t*norm)
         val target=AimLine((cx+tx*reach).toFloat(),(cy+ty*reach).toFloat(),
             tx.toFloat(),ty.toFloat(),cx.toFloat(),cy.toFloat())
@@ -824,5 +830,42 @@ internal object ClothPrint {
                 if(++strong>=19)return false
         }
         return true
+    }
+}
+
+internal object GuideSpine {
+    data class Fit(val angle:Double,val offset:Double)
+    fun fit(light:ByteArray,mask:ByteArray,w:Int,h:Int,x:Double,y:Double,
+            seed:Double,s:Double,reach:Double):Fit? {
+        val end=min(85*s,reach-2*s)
+        if(end<49*s)return null
+        val dx=cos(seed);val dy=sin(seed)
+        val pad=ceil(5*s).toInt()
+        val x1=x+dx*end;val y1=y+dy*end
+        var weight=0.0;var t1=0.0;var u1=0.0;var tt=0.0;var tu=0.0;var uu=0.0
+        var bins=0
+        for(j in max(0,min(y,y1).toInt()-pad)..min(h-1,max(y,y1).toInt()+pad)){
+            for(i in max(0,min(x,x1).toInt()-pad)..min(w-1,max(x,x1).toInt()+pad)){
+                val id=j*w+i
+                if(mask[id].toInt()==0)continue
+                val t=(i-x)*dx+(j-y)*dy
+                val u=(j-y)*dx-(i-x)*dy
+                if(t<20*s || t>end || abs(u)>4.5*s)continue
+                val f=(light[id].toInt() and 255)/255.0
+                val f2=f*f;val f4=f2*f2
+                val q=f4*f4*f2
+                if(f>.70)bins=bins or (1 shl (((t-20*s)*8/(end-20*s)).toInt().coerceIn(0,7)))
+                weight+=q;t1+=q*t;u1+=q*u;tt+=q*t*t;tu+=q*t*u;uu+=q*u*u
+            }
+        }
+        if(weight<6*s*s || Integer.bitCount(bins)<7)return null
+        val mt=t1/weight;val mu=u1/weight
+        val vt=tt/weight-mt*mt;val vu=uu/weight-mu*mu;val cov=tu/weight-mt*mu
+        if(vt<45*s*s)return null
+        val delta=.5*atan2(2*cov,vt-vu)
+        val offset=mu*cos(delta)-mt*sin(delta)
+        val residual=vu*cos(delta).pow(2)+vt*sin(delta).pow(2)-cov*sin(2*delta)
+        if(abs(delta)>PI/90 || abs(offset)>3*s || residual>1.3*s*s)return null
+        return Fit(seed+delta,offset)
     }
 }
