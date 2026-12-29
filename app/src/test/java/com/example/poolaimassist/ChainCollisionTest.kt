@@ -72,4 +72,25 @@ class ChainCollisionTest {
         assertEquals(640f,r.second,.01f)
         assertEquals(601.6f,r.first,.01f)
     }
+
+    @Test fun previewCanReflectThreeTimesAndEndsAtAnEvent(){
+        val p=CollisionGeometry.trace(AimLine(150f,250f,.08f,1f),table,emptyList(),3650f,preview=true)
+        assertTrue(p.primary.segments.size>=4)
+        for(seg in p.primary.segments)assertTrue(abs(seg.y2)<.01f || abs(seg.y2-500f)<.01f)
+    }
+    @Test fun thinPreviewReachesRailWithoutArbitraryMidTableStop(){
+        val p=CollisionGeometry.trace(AimLine(100f,250f,1f,0f),table,emptyList(),8f,preview=true)
+        assertEquals(1,p.primary.segments.size)
+        assertEquals(1000f,p.primary.segments.single().x2,.01f)
+    }
+    @Test fun secondaryPreviewCompletesItsLastLeg(){
+        val p=CollisionGeometry.trace(AimLine(100f,250f,1f,0f),table,listOf(BallDot(200f,250f)),150f,preview=true)
+        assertEquals(1000f,p.chain.single().segments.last().x2,.01f)
+    }
+    @Test fun previewStopsAtPocket(){
+        val t=table.copy(pockets=listOf(500f to 0f))
+        val p=CollisionGeometry.trace(AimLine(500f,250f,0f,-1f),t,emptyList(),3650f,preview=true)
+        assertTrue(p.primary.pocket)
+        assertEquals(1,p.primary.segments.size)
+    }
 }

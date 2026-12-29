@@ -32,9 +32,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(intent)
             }
-            statusText.text = "Running. Open the game. The short visible guideline is extended automatically."
+            statusText.text = "Çizgi açık. Oyuna geçebilirsin."
         } else {
-            statusText.text = "Screen-capture permission was not granted."
+            statusText.text = "Ekran paylaşımı izni verilmedi."
         }
     }
 
@@ -52,36 +52,25 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "1) Grant \"draw over other apps\"\n2) Tap Start and share the entire screen\n3) Switch to your pool game in landscape\n4) Tap Stop when finished. No calibration required."
+            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Durdurmak için bildirimi veya bu ekranı kullan."
         }
-        root.addView(Button(this).apply {
-            text = "Otomatik antrenman"
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, OverlayService::class.java))
-                startActivity(Intent(this@MainActivity, TrainingActivity::class.java))
-            }
-        })
         root.addView(statusText)
 
         val overlayPermBtn = Button(this).apply {
-            text = "Grant overlay permission"
+            text = "Üstte gösterme izni"
             setOnClickListener { requestOverlayPermission() }
         }
         root.addView(overlayPermBtn)
-        root.addView(Button(this).apply {
-            text="Deneysel dokunmatik kontrol izni"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        })
 
         val startBtn = Button(this).apply {
-            text = "Start Line Extender"
+            text = "Başlat"
             setOnClickListener { startFlow() }
         }
         root.addView(startBtn)
 
         val stopBtn = Button(this).apply {
-            text = "Stop Line Extender"
-            setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
+            text = "Durdur"
+            setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)); statusText.text="Durduruldu." }
         }
         root.addView(stopBtn)
 
@@ -104,13 +93,13 @@ class MainActivity : AppCompatActivity() {
             )
             startActivity(intent)
         } else {
-            statusText.text = "Overlay permission already granted."
+            statusText.text = "Üstte gösterme izni açık."
         }
     }
 
     private fun startFlow() {
         if (!Settings.canDrawOverlays(this)) {
-            statusText.text = "Please grant the overlay permission first."
+            statusText.text = "Önce üstte gösterme iznini ver."
             return
         }
         val projectionManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager

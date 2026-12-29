@@ -13,8 +13,6 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
 import androidx.core.app.NotificationCompat
 import kotlin.math.*
 import org.opencv.android.OpenCVLoader
@@ -35,20 +33,6 @@ class OverlayService : Service() {
     private var capture: CaptureEngine? = null
     private var windowManager: WindowManager? = null
     private var guide: ExtensionView? = null
-    private var controlPanel: LinearLayout? = null
-    @Volatile private var aimMode = 1
-    @Volatile private var planGroup = 4
-    private var autoGroup:Int?=null
-    private var autoGroupCandidate:Int?=null
-    private var autoGroupFrames=0
-    private var lastHudLowest:Int?=null
-    private var lowestFrames=0
-    @Volatile private var callRule=ShotChecklist.CallRule.NONE
-    @Volatile private var confirmedPlan:LivePlanner.Plan?=null
-    @Volatile private var displayedPlan:LivePlanner.Plan?=null
-    @Volatile private var autoButton:Button?=null
-    private val livePlanner=LivePlanner()
-    private val touch=MatchTouchController()
     private var table: TableGeometry? = null
     private var tableTime = 0L
     private var ballTime = 0L
@@ -61,6 +45,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if(intent?.action=="STOP_GUIDE"){stopSelf();return START_NOT_STICKY}
         startForeground(NOTIFICATION_ID, buildNotification())
         if (projection != null) return START_NOT_STICKY
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
@@ -87,16 +72,11 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun frameStatus(message:String){
-        if(aimMode==3&&touch.isArmed())autoButton?.post{autoButton?.text=message}
-    }
     private fun processFrame(bitmap: Bitmap) {
         var sampled = bitmap
-        val mode=aimMode
-        if(mode!=3){livePlanner.clear();confirmedPlan=null;displayedPlan=null;touch.invalidate()}
         try {
             if (bitmap.width <= bitmap.height) {
-                touch.invalidate();livePlanner.clear()
+                
                 guide?.update(null, 0, 0)
                 return
             }
@@ -113,7 +93,6 @@ class OverlayService : Service() {
             if(w!=lastW||h!=lastH){
                 table=null;tableTime=0;ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()
                 lastW=w;lastH=h
-                autoGroup=null;autoGroupCandidate=null;autoGroupFrames=0
             }
             if(table==null || now-tableTime>=1000L){
                 val old=table
@@ -125,7 +104,7 @@ class OverlayService : Service() {
                 if(old!=table){ballTime=0;previous=null;ballCache=emptyList();ballStamp=emptyList()}
             }
             val bounds=table
-            if(bounds==null){frameStatus("Oto: masa bulunamadi");touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return}
+            if(bounds==null){previous=null;guide?.update(null,0,0);return}
             // Check cached ball interiors on every captured frame. Small
             // overlaid line changes are ignored; widespread changes invalidate
             // the old geometry immediately. Heavy scans remain rate-limited.
@@ -140,61 +119,21 @@ class OverlayService : Service() {
                 ballTime=android.os.SystemClock.elapsedRealtime()
             }else if(changed){
                 // Do not show a trajectory using ball positions from before a shot.
-                touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
+                previous=null;guide?.update(null,0,0);return
             }
             // Auto: measured game guide is the highest-confidence observation.
             // If it disappears, use the independently measured cue shaft.
-            val guided=if(mode==1||mode==3) LineDetector.find(pixels,w,h,bounds,ballCache) else null
+            val guided=LineDetector.find(pixels,w,h,bounds,ballCache)
             val noGuide=if(guided==null) CueOnlyDetector.find(pixels,w,h,bounds,ballCache) else null
-            val detected=guided ?: noGuide?.paths ?: if(mode==3)ForbiddenGuide.find(pixels,w,h,bounds) else null
+            val detected=guided ?: noGuide?.paths
             if(detected==null){
-                frameStatus("Oto: beyaz top / nisan bulunamadi")
-                touch.invalidate();livePlanner.clear();previous=null;guide?.update(null,0,0);return
+                previous=null;guide?.update(null,0,0);return
             }
             // Do not rotate the measured guideline towards an earlier frame.
             val paths=detected
             previous=paths
             val sx = bitmap.width.toFloat() / w
             val sy = bitmap.height.toFloat() / h
-            if(mode==3){
-                val hud=MatchHud.read(pixels,w,h)
-                if(hud.group!=autoGroupCandidate){autoGroupCandidate=hud.group;autoGroupFrames=1}
-                else autoGroupFrames=(autoGroupFrames+1).coerceAtMost(3)
-                if(autoGroupFrames>=3)autoGroup=autoGroupCandidate
-                if(hud.lowest!=lastHudLowest){lastHudLowest=hud.lowest;lowestFrames=1}
-                else lowestFrames=(lowestFrames+1).coerceAtMost(3)
-                val nine=hud.layout==MatchHud.Layout.NINE
-                val resolvedGroup=if(nine)4 else if(planGroup==4)autoGroup.takeIf{autoGroupFrames>=3&&hud.group==it} else planGroup
-                val scene=if(resolvedGroup==null||(nine&&lowestFrames<3))null
-                    else LiveScene.capture(pixels,w,h,bounds,ballCache,paths,resolvedGroup,if(nine)hud.lowest else null)
-                val plan=livePlanner.offer(scene,now)
-                if(plan!==displayedPlan){confirmedPlan=null;displayedPlan=plan}
-                touch.update(if(plan!=null&&scene!=null)MatchTouchController.Observation(plan,paths,bounds,scene,sx,sy,w,h,now,hud.turn==MatchHud.Turn.OWN,hud.turn==MatchHud.Turn.OTHER,MatchVisuals.slider(pixels,w,h),MatchVisuals.pocketMarks(pixels,w,h,bounds),FineAim.detect(pixels,w,h)) else null,callRule)
-                val segments=plan?.segments.orEmpty().map{BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy)}
-                val armed=touch.isArmed()
-                val diagnostic=when{
-                    !armed->touch.lastFailure?:"Oto vur: kapali"
-                    hud.turn==MatchHud.Turn.OTHER->"Oto: rakip sirasi"
-                    hud.turn!=MatchHud.Turn.OWN->"Oto: sira belirsiz"
-                    resolvedGroup==null->"Oto: grup belirsiz"
-                    scene==null->"Oto: masa belirsiz"
-                    plan==null->livePlanner.status
-                    else->touch.status
-                }
-                autoButton?.post{autoButton?.text=diagnostic}
-                val label=when{
-                    touch.lastFailure!=null->touch.lastFailure!!
-                    nine&&scene==null->"9 top: siradaki top dogrulaniyor"
-                    !nine&&planGroup<0->"Plan: choose group"
-                    resolvedGroup==null->"Plan: top grubu belirsiz"
-                    scene==null->"Plan: masa/top konumlari belirsiz"
-                    plan==null->livePlanner.status
-                    else->ShotChecklist.label(plan,paths,callRule,confirmedPlan===plan)
-                }
-                val pocket=plan?.let{ShotChecklist.pocket(bounds,it.shot.pocket)}?.let{Pair(it.first*sx,it.second*sy)}
-                if(mode==aimMode)guide?.update(null,bitmap.width,bitmap.height,table=bounds.scaled(sx,sy),incoming=if(armed)emptyList() else segments,planLabel=if(armed)null else label,planPocket=if(armed)null else pocket)
-                return
-            }
             fun scaled(line: AimLine) = AimLine(line.x*sx, line.y*sy, line.dx*sx, line.dy*sy, line.centerX*sx, line.centerY*sy)
             // A real stationary ball cannot overlap the cue-ball contact disk.
             // Also exclude the cue ball at its pre-shot position: it will move.
@@ -204,10 +143,10 @@ class OverlayService : Service() {
                 (!paths.whiteX.isFinite() || hypot(b.x-paths.whiteX,b.y-paths.whiteY)>bounds.radius*1.25f)
             }.map { BallDot(it.x*sx,it.y*sy) }
             val incoming=noGuide?.incoming.orEmpty().map { BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy) }
-            if(mode==aimMode)guide?.update(paths.copy(target=paths.target?.let { scaled(it) },cue=paths.cue?.let { scaled(it) },whiteX=paths.whiteX*sx,whiteY=paths.whiteY*sy,ghostX=paths.ghostX*sx,ghostY=paths.ghostY*sy,aimX=paths.aimX*sx,aimY=paths.aimY*sy),
+            guide?.update(paths.copy(target=paths.target?.let { scaled(it) },cue=paths.cue?.let { scaled(it) },whiteX=paths.whiteX*sx,whiteY=paths.whiteY*sy,ghostX=paths.ghostX*sx,ghostY=paths.ghostY*sy,aimX=paths.aimX*sx,aimY=paths.aimY*sy),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
-            touch.invalidate();livePlanner.clear();previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
+            previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
             android.util.Log.e("LineExtender", "Frame processing failed", e)
         } finally {
             if (sampled !== bitmap && !sampled.isRecycled) sampled.recycle()
@@ -234,85 +173,6 @@ class OverlayService : Service() {
         if (Build.VERSION.SDK_INT >= 28) params.layoutInDisplayCutoutMode =
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(v, params)
-        val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-        val button=Button(this).apply {
-            text="Stop"
-            setOnClickListener { stopSelf() }
-        }
-        panel.addView(button,LinearLayout.LayoutParams(-1,-2))
-        val modes=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-        val one=Button(this).apply { text="Auto"; minWidth=0; minimumWidth=0 }
-        val two=Button(this).apply { text="Cue"; minWidth=0; minimumWidth=0 }
-        val three=Button(this).apply { text="Plan"; minWidth=0; minimumWidth=0 }
-        val group=Button(this).apply { text="Auto group"; visibility=View.GONE }
-        val call=Button(this).apply { text="Cep: Kapali"; visibility=View.GONE }
-        val confirm=Button(this).apply { text="Cep secildi"; visibility=View.GONE }
-        val autoPlay=Button(this).apply { text="Oto vur: kapali"; visibility=View.GONE; maxLines=3; textSize=12f }
-        autoButton=autoPlay
-        val dp=resources.displayMetrics.density
-        val modeWidth=(66*dp).roundToInt()
-        val modeHeight=(42*dp).roundToInt()
-        modes.addView(one,LinearLayout.LayoutParams(modeWidth,modeHeight))
-        modes.addView(two,LinearLayout.LayoutParams(modeWidth,modeHeight))
-        modes.addView(three,LinearLayout.LayoutParams(modeWidth,modeHeight))
-        panel.addView(modes)
-        panel.addView(group,LinearLayout.LayoutParams(-1,-2))
-        panel.addView(call,LinearLayout.LayoutParams(-1,-2))
-        panel.addView(confirm,LinearLayout.LayoutParams(-1,-2))
-        panel.addView(autoPlay,LinearLayout.LayoutParams(3*modeWidth,-2))
-        fun compact(on:Boolean){
-            button.visibility=View.VISIBLE
-            autoPlay.layoutParams=LinearLayout.LayoutParams(if(on)(140*dp).roundToInt() else 3*modeWidth,-2)
-            modes.visibility=if(on)View.GONE else View.VISIBLE
-            group.visibility=if(on||aimMode!=3)View.GONE else View.VISIBLE
-            call.visibility=group.visibility;confirm.visibility=group.visibility
-            autoPlay.visibility=if(aimMode==3)View.VISIBLE else View.GONE
-        }
-        autoPlay.setOnClickListener{
-            touch.arm(!touch.isArmed())
-            autoPlay.text=if(touch.isArmed())"Oto vur: acik" else "Oto vur: kapali"
-            compact(touch.isArmed())
-        }
-        call.setOnClickListener {
-            touch.arm(false)
-            callRule=ShotChecklist.CallRule.values()[(callRule.ordinal+1)%3]
-            confirmedPlan=null
-            call.text=listOf("Cep: Kapali","Cep: Siyah","Cep: Her vurus")[callRule.ordinal]
-        }
-        confirm.setOnClickListener { confirmedPlan=displayedPlan }
-        group.setOnClickListener {
-            touch.arm(false)
-            planGroup=(planGroup+1)%5
-            autoGroup=null;autoGroupCandidate=null;autoGroupFrames=0
-            group.text=listOf("Open table","Solids","Stripes","Black only","Auto group (beta)")[planGroup]
-            livePlanner.clear()
-        }
-        fun choose(m:Int){
-            aimMode=m
-            one.alpha=if(m==1)1f else .55f
-            two.alpha=if(m==2)1f else .55f
-            three.alpha=if(m==3)1f else .55f
-            group.visibility=if(m==3)View.VISIBLE else View.GONE
-            call.visibility=group.visibility;confirm.visibility=group.visibility;autoPlay.visibility=group.visibility
-            touch.arm(false);autoPlay.text="Oto vur: kapali"
-            confirmedPlan=null;displayedPlan=null
-            one.isSelected=m==1;two.isSelected=m==2;three.isSelected=m==3
-            livePlanner.clear()
-            guide?.update(null,0,0)
-        }
-        one.setOnClickListener{choose(1)}
-        two.setOnClickListener{choose(2)}
-        three.setOnClickListener{choose(3)}
-        choose(1)
-        controlPanel=panel
-        val controls = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        )
-        controls.gravity = Gravity.TOP or Gravity.START
-        controls.x = 24
-        controls.y = 0
-        wm.addView(panel, controls)
     }
 
     private fun buildNotification(): Notification {
@@ -322,7 +182,10 @@ class OverlayService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Line Extender")
-            .setContentText("Automatic guide and cue geometry")
+            .setContentText("Çizgi açık")
+            .addAction(android.R.drawable.ic_media_pause,"Durdur",PendingIntent.getService(this,0,
+                Intent(this,OverlayService::class.java).setAction("STOP_GUIDE"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -331,11 +194,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         capture?.stop()
         capture = null
-        touch.arm(false)
-        livePlanner.close()
         guide?.let { runCatching { windowManager?.removeView(it) } }
-        controlPanel?.let { runCatching { windowManager?.removeView(it) } }
-        controlPanel=null;autoButton=null
         projection?.stop()
         projection = null
         super.onDestroy()
@@ -343,7 +202,7 @@ class OverlayService : Service() {
 }
 
 private class ExtensionView(context: Context) : View(context) {
-    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null,val incoming:List<BankGeometry.Segment> = emptyList(),val planLabel:String?=null,val planPocket:Pair<Float,Float>?=null)
+    private data class Frame(val paths: AimPaths?, val w: Int, val h: Int, val balls: List<BallDot> = emptyList(), val table:TableGeometry?=null,val incoming:List<BankGeometry.Segment> = emptyList())
     @Volatile private var frame = Frame(null, 0, 0)
     private val origin = IntArray(2)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -351,8 +210,8 @@ private class ExtensionView(context: Context) : View(context) {
         style = Paint.Style.STROKE
     }
 
-    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null, incoming:List<BankGeometry.Segment> = emptyList(),planLabel:String?=null,planPocket:Pair<Float,Float>?=null) {
-        frame = Frame(paths, w, h, balls, table, incoming,planLabel,planPocket)
+    fun update(paths: AimPaths?, w: Int, h: Int, balls: List<BallDot> = emptyList(), table:TableGeometry?=null, incoming:List<BankGeometry.Segment> = emptyList()) {
+        frame = Frame(paths, w, h, balls, table, incoming)
         postInvalidate()
     }
 
@@ -364,23 +223,9 @@ private class ExtensionView(context: Context) : View(context) {
         getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
-        if(f.planLabel!=null){
-            paint.color=Color.rgb(80,235,160)
-            paint.pathEffect=null
-            for(seg in f.incoming)canvas.drawLine(seg.x1-origin[0],seg.y1-origin[1],seg.x2-origin[0],seg.y2-origin[1],paint)
-            f.planPocket?.let{p->
-                paint.color=Color.rgb(255,210,35)
-                canvas.drawCircle(p.first-origin[0],p.second-origin[1],max(10f,20*s),paint)
-            }
-            paint.style=Paint.Style.FILL
-            paint.textSize=max(16f,20*s)
-            canvas.drawText(f.planLabel,table.left-origin[0]+24*s,table.top-origin[1]+28*s,paint)
-            paint.style=Paint.Style.STROKE
-            return
-        }
         val paths=f.paths?:return
-        val ranges=CollisionGeometry.ranges(paths,table,f.incoming)
-        val target = paths.target?.let { CollisionGeometry.trace(it, table, f.balls,ranges.first) }
+        val ranges=CollisionGeometry.ranges(paths,table,f.incoming,true)
+        val target = paths.target?.let { CollisionGeometry.trace(it, table, f.balls,ranges.first,preview=true) }
         canvas.save()
         canvas.clipRect(table.left-50*s-origin[0],table.top-50*s-origin[1],
             table.right+50*s-origin[0],table.bottom+50*s-origin[1])
@@ -398,7 +243,7 @@ private class ExtensionView(context: Context) : View(context) {
         var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
-            val prediction = CollisionGeometry.trace(cue, table, obstacles,ranges.second,false)
+            val prediction = CollisionGeometry.trace(cue, table, obstacles,ranges.second,false,preview=true)
             cuePrediction=prediction
             val route = prediction.primary
             paint.color = if (route.pocket && !route.marginalPocket) Color.rgb(255,65,65) else if(route.marginalPocket) Color.rgb(255,155,35) else Color.rgb(60,200,255)
@@ -545,10 +390,10 @@ internal object CollisionGeometry {
     }
 
     // Range is proportional to kinetic energy under constant rolling resistance.
-    // Nominal medium-firm preview, not a measurement of the power slider.
-    fun ranges(paths:AimPaths,t:TableGeometry,incoming:List<BankGeometry.Segment>):Pair<Float,Float>{
+    // Nominal extended preview, not a measurement of the power slider.
+    fun ranges(paths:AimPaths,t:TableGeometry,incoming:List<BankGeometry.Segment>,preview:Boolean=false):Pair<Float,Float>{
         val width=t.right-t.left
-        var budget=1.38f*width
+        var budget=(if(preview)3.65f else 1.38f)*width
         var dx=paths.aimX;var dy=paths.aimY
         if(incoming.isNotEmpty()){
             for((i,seg) in incoming.withIndex()){
@@ -567,14 +412,22 @@ internal object CollisionGeometry {
         return budget*.94f*cosA*cosA to budget*(1f-cosA*cosA)
     }
 
-    private fun limited(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float):Pair<Cut,Float>{
-        val c=cut(BankGeometry.trace(line,table),balls,2*table.radius)
+    private fun limited(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float,preview:Boolean=false):Pair<Cut,Float>{
+        val c=cut(BankGeometry.trace(line,table,if(preview) 8 else 1),balls,2*table.radius)
         var left=range.coerceAtLeast(0f)
         val parts=ArrayList<BankGeometry.Segment>()
         for((i,seg) in c.route.segments.withIndex()){
             val dx=seg.x2-seg.x1;val dy=seg.y2-seg.y1
             val length=hypot(dx,dy)
             if(i>0 || (i==0 && length>0f && (dx*line.dx+dy*line.dy)<.999f*length*hypot(line.dx,line.dy)))left*=.73f
+            if(preview){
+                // Show complete geometric legs. Residual range decides whether
+                // another reflection is useful, never clip mid-cloth.
+                if(i>0 && left<table.radius*5f)return Cut(BankGeometry.Route(parts,false),null) to 0f
+                parts.add(seg)
+                left=max(0f,left-length)
+                continue
+            }
             if(left<length || left<=0f){
                 if(left>0f && length>0f)parts.add(seg.copy(x2=seg.x1+dx*left/length,y2=seg.y1+dy*left/length))
                 return Cut(BankGeometry.Route(parts,false),null) to 0f
@@ -585,11 +438,11 @@ internal object CollisionGeometry {
         return c to left
     }
 
-    fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float=(table.right-table.left)*1.38f,follow:Boolean=true):Prediction {
+    fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float=(table.right-table.left)*1.38f,follow:Boolean=true,preview:Boolean=false):Prediction {
         val s=table.radius/14f
         val active=balls.filter { hypot(it.x-line.centerX,it.y-line.centerY)>table.radius*.90f }
         val from=line.copy(x=line.centerX,y=line.centerY)
-        val (cut,energy)=limited(from,table,active,range)
+        val (cut,energy)=limited(from,table,active,range,preview)
         // Keep the original visual start when it lies before the first event.
         val segs=cut.route.segments.toMutableList()
         if(segs.isNotEmpty()){
@@ -618,7 +471,7 @@ internal object CollisionGeometry {
             val normal=(current.ux*current.nx+current.uy*current.ny).coerceIn(0f,1f)
             left*=.94f*normal*normal
             if(left<table.radius*.3f)break
-            val (next,rest)=limited(AimLine(ball.x,ball.y,current.nx,current.ny),table,remaining,left)
+            val (next,rest)=limited(AimLine(ball.x,ball.y,current.nx,current.ny),table,remaining,left,preview)
             if(next.route.segments.isEmpty())break
             chain.add(if(next.route.pocket)next.route.copy(marginalPocket=true)else next.route)
             left=rest
@@ -629,7 +482,7 @@ internal object CollisionGeometry {
         val normal=(cut.ux*cut.nx+cut.uy*cut.ny).coerceIn(0f,1f)
         val tx=cut.ux-normal*cut.nx;val ty=cut.uy-normal*cut.ny
         val end=cut.route.segments.lastOrNull()
-        if(end!=null&&hypot(tx,ty)>.14f){
+        if(!preview&&end!=null&&hypot(tx,ty)>.14f){
             val tangent=limited(AimLine(end.x2,end.y2,tx,ty),table,active.filter{it!=hit},energy*(1-normal*normal)).first.route
             if(tangent.segments.isNotEmpty())extra.add(tangent)
         }
@@ -784,7 +637,8 @@ internal object CueOnlyDetector {
         // The shaft points away from the shot, so reverse it.
         val wx=fine.ball.x;val wy=fine.ball.y
         val dx=-cos(fine.angle).toFloat();val dy=-sin(fine.angle).toFloat()
-        val ray=BankGeometry.trace(AimLine(wx,wy,dx,dy),table)
+        val ray=CollisionGeometry.trace(AimLine(wx,wy,dx,dy),table,emptyList(),
+            3.65f*(table.right-table.left),false,true).primary
         val obstacles=balls.filter{hypot(it.x-wx,it.y-wy)>table.radius*1.4f}
         val incoming=ArrayList<BankGeometry.Segment>()
         val diameter=2*table.radius

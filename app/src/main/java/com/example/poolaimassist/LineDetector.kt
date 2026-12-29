@@ -398,7 +398,7 @@ internal object LineDetector {
 internal object BankGeometry {
     data class Segment(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
     data class Route(val segments: List<Segment>, val pocket: Boolean, val marginalPocket:Boolean=false)
-    fun trace(line: AimLine, table: TableGeometry): Route {
+    fun trace(line: AimLine, table: TableGeometry, rebounds:Int=1): Route {
         val s=table.radius/14f
         val left=table.left; val right=table.right
         val top=table.top; val bottom=table.bottom
@@ -426,8 +426,8 @@ internal object BankGeometry {
         x=x.coerceIn(left,right);y=y.coerceIn(top,bottom)
         val result=mutableListOf<Segment>()
         var travel=0f
-        // At most one cushion rebound, ending at the next cushion or pocket.
-        repeat(2) { step ->
+        // Guard against numerical loops. Preview range controls the visible rebounds.
+        repeat(rebounds.coerceIn(0,8)+1) { step ->
             val tx=when { dx>.0001f -> (right-x)/dx; dx<-.0001f -> (left-x)/dx; else -> Float.POSITIVE_INFINITY }
             val ty=when { dy>.0001f -> (bottom-y)/dy; dy<-.0001f -> (top-y)/dy; else -> Float.POSITIVE_INFINITY }
             val dist=min(tx,ty)
