@@ -452,9 +452,9 @@ internal object BankGeometry {
                 val outwardX=if(px<(left+right)/2) -dx else dx
                 val open=if(side) hitY && outwardY>.38f && abs(px-ex)<22*s && cross<17*s
                     else outwardX>.08f && outwardY>.08f && abs(px-ex)<49*s &&
-                        abs(py-ey)<49*s && cross<19*s
+                        abs(py-ey)<49*s && cross<24*s
                 if(open && along>=dist && along-dist<=68*s && along<pocketDist){
-                    pocketDist=along
+                    pocketDist=if(side) dist else max(dist,along-sqrt(max(0f,mouth*mouth-cross*cross)))
                     marginal=cross>11*s || !PocketConfidence.central(cross,travel+along,s,step)
                     continue
                 }
