@@ -17,17 +17,17 @@ class GuideSpineTest {
         val seed=Math.toRadians(-28.04)
         val x=533.0;val y=494.4
         val measured=GuideSpine.fit(light,mask,1536,691,x,y,seed,1.0,88.0)!!
-        assertEquals(-28.4,Math.toDegrees(measured.angle),.20)
+        assertEquals(-28.333,Math.toDegrees(measured.angle),.10)
         val dx=cos(measured.angle);val dy=sin(measured.angle)
         val cx=x-dy*measured.offset;val cy=y+dx*measured.offset
-        val observedY=274.0*.8
-        assertTrue(abs(cy+(1040-cx)*dy/dx-observedY)<2.4)
-        val ball=BallDot(1341f*.8f,270f*.8f)
+        val observedY=273.69*.8
+        assertTrue(abs(cy+(1040-cx)*dy/dx-observedY)<.8)
+        val ball=BallDot(1339.6f*.8f,270.28f*.8f)
         val table=TableGeometry(315f,178f,1221f,616f,14f,emptyList())
         val route=CollisionGeometry.trace(AimLine(cx.toFloat(),cy.toFloat(),dx.toFloat(),dy.toFloat()),table,listOf(ball))
         val second=route.secondary!!.segments.first()
         val angle=Math.toDegrees(atan2((second.y2-second.y1).toDouble(),(second.x2-second.x1).toDouble()))
-        assertTrue("second angle $angle",abs(angle)<7)
+        assertTrue("second angle $angle",abs(angle+1.337)<1.5)
     }
     @Test fun insufficientGuide(){
         val p=ByteArray(10000)

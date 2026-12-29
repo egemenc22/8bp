@@ -866,6 +866,8 @@ internal object GuideSpine {
         val offset=mu*cos(delta)-mt*sin(delta)
         val residual=vu*cos(delta).pow(2)+vt*sin(delta).pow(2)-cov*sin(2*delta)
         if(abs(delta)>PI/90 || abs(offset)>3*s || residual>1.3*s*s)return null
-        return Fit(seed+delta,offset)
+        // Retain one third of the silhouette anchor. The guide is drawn
+        // above the shaded ball centre in the calibration recording.
+        return Fit(seed+delta,offset*2.0/3.0)
     }
 }
