@@ -204,7 +204,7 @@ class OverlayService : Service() {
                 (!paths.whiteX.isFinite() || hypot(b.x-paths.whiteX,b.y-paths.whiteY)>bounds.radius*1.25f)
             }.map { BallDot(it.x*sx,it.y*sy) }
             val incoming=noGuide?.incoming.orEmpty().map { BankGeometry.Segment(it.x1*sx,it.y1*sy,it.x2*sx,it.y2*sy) }
-            if(mode==aimMode)guide?.update(AimPaths(paths.target?.let { scaled(it) },paths.cue?.let { scaled(it) }),
+            if(mode==aimMode)guide?.update(paths.copy(target=paths.target?.let { scaled(it) },cue=paths.cue?.let { scaled(it) },whiteX=paths.whiteX*sx,whiteY=paths.whiteY*sy,ghostX=paths.ghostX*sx,ghostY=paths.ghostY*sy,aimX=paths.aimX*sx,aimY=paths.aimY*sy),
                 bitmap.width,bitmap.height,balls,bounds.scaled(sx,sy),incoming)
         } catch (e: Exception) {
             touch.invalidate();livePlanner.clear();previous=null;ballTime=0;ballStamp=emptyList();guide?.update(null, 0, 0)
@@ -379,7 +379,8 @@ private class ExtensionView(context: Context) : View(context) {
             return
         }
         val paths=f.paths?:return
-        val target = paths.target?.let { CollisionGeometry.trace(it, table, f.balls) }
+        val ranges=CollisionGeometry.ranges(paths,table,f.incoming)
+        val target = paths.target?.let { CollisionGeometry.trace(it, table, f.balls,ranges.first) }
         canvas.save()
         canvas.clipRect(table.left-50*s-origin[0],table.top-50*s-origin[1],
             table.right+50*s-origin[0],table.bottom+50*s-origin[1])
@@ -397,7 +398,7 @@ private class ExtensionView(context: Context) : View(context) {
         var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
-            val prediction = CollisionGeometry.trace(cue, table, obstacles)
+            val prediction = CollisionGeometry.trace(cue, table, obstacles,ranges.second,false)
             cuePrediction=prediction
             val route = prediction.primary
             paint.color = if (route.pocket && !route.marginalPocket) Color.rgb(255,65,65) else if(route.marginalPocket) Color.rgb(255,155,35) else Color.rgb(60,200,255)
@@ -413,22 +414,19 @@ private class ExtensionView(context: Context) : View(context) {
         // If both branches claim the same stationary ball, the collision
         // sequence is ambiguous without speeds. Suppress conflicting routes.
         val shared=target?.hit!=null && target.hit==cuePrediction?.hit
-        if(!shared){
-            drawSecondary(canvas,cuePrediction?.secondary,s)
-            drawSecondary(canvas,target?.secondary,s)
-            for(route in cuePrediction?.continuations.orEmpty())drawSecondary(canvas,route,s)
-            for(route in target?.continuations.orEmpty())drawSecondary(canvas,route,s)
+        if(!shared && target!=null){
+            val colors=intArrayOf(Color.rgb(246,95,255),Color.rgb(255,145,35),Color.rgb(103,255,139),Color.rgb(255,123,161))
+            for((i,route) in target.chain.withIndex()){
+                paint.color=colors[i%colors.size]
+                paint.strokeWidth=max(1.8f,2.5f*s)
+                paint.pathEffect=null
+                val start=route.segments.firstOrNull()?:continue
+                canvas.drawCircle(start.x1-origin[0],start.y1-origin[1],3.6f*s,paint)
+                for(seg in route.segments)canvas.drawLine(seg.x1-origin[0],seg.y1-origin[1],seg.x2-origin[0],seg.y2-origin[1],paint)
+                drawPocketWarning(canvas,route,s)
+            }
         }
         canvas.restore()
-    }
-
-    private fun drawSecondary(canvas: Canvas, route: BankGeometry.Route?, s: Float) {
-        if(route==null)return
-        paint.color=Color.rgb(230,70,255)
-        paint.strokeWidth=max(1.8f,2.2f*s)
-        paint.pathEffect=null
-        for(segment in route.segments)canvas.drawLine(segment.x1-origin[0],segment.y1-origin[1],segment.x2-origin[0],segment.y2-origin[1],paint)
-        drawPocketWarning(canvas,route,s)
     }
 
     // Orange hollow marker = geometrically possible pocket, not guaranteed.
@@ -449,7 +447,8 @@ internal object CollisionGeometry {
     private val dirs=Array(16){i -> Pair(cos(i*PI/8),sin(i*PI/8))}
     private data class Candidate(val x:Int,val y:Int,val score:Float)
     data class Prediction(val primary:BankGeometry.Route,val secondary:BankGeometry.Route?,val hit:BallDot?=null,
-        val continuations:List<BankGeometry.Route> = emptyList())
+        val continuations:List<BankGeometry.Route> = emptyList(),
+        val chain:List<BankGeometry.Route> = emptyList())
     private data class Cut(val route:BankGeometry.Route,val hit:BallDot?,val nx:Float=0f,val ny:Float=0f,
         val ux:Float=0f,val uy:Float=0f)
 
@@ -545,11 +544,52 @@ internal object CollisionGeometry {
         return result
     }
 
-    fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>):Prediction {
+    // Range is proportional to kinetic energy under constant rolling resistance.
+    // Nominal medium-firm preview, not a measurement of the power slider.
+    fun ranges(paths:AimPaths,t:TableGeometry,incoming:List<BankGeometry.Segment>):Pair<Float,Float>{
+        val width=t.right-t.left
+        var budget=1.38f*width
+        var dx=paths.aimX;var dy=paths.aimY
+        if(incoming.isNotEmpty()){
+            for((i,seg) in incoming.withIndex()){
+                if(i>0)budget*=.73f
+                dx=seg.x2-seg.x1;dy=seg.y2-seg.y1
+                budget-=hypot(dx,dy)
+            }
+        }else{
+            val travel=hypot(paths.ghostX-paths.whiteX,paths.ghostY-paths.whiteY)
+            if(travel.isFinite())budget-=travel
+        }
+        budget=max(0f,budget)
+        val obj=paths.target?:return 0f to budget
+        val norm=hypot(dx,dy)*hypot(obj.dx,obj.dy)
+        val cosA=if(norm.isFinite()&&norm>.0001f)((dx*obj.dx+dy*obj.dy)/norm).coerceIn(0f,1f) else 1f
+        return budget*.94f*cosA*cosA to budget*(1f-cosA*cosA)
+    }
+
+    private fun limited(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float):Pair<Cut,Float>{
+        val c=cut(BankGeometry.trace(line,table),balls,2*table.radius)
+        var left=range.coerceAtLeast(0f)
+        val parts=ArrayList<BankGeometry.Segment>()
+        for((i,seg) in c.route.segments.withIndex()){
+            val dx=seg.x2-seg.x1;val dy=seg.y2-seg.y1
+            val length=hypot(dx,dy)
+            if(i>0 || (i==0 && length>0f && (dx*line.dx+dy*line.dy)<.999f*length*hypot(line.dx,line.dy)))left*=.73f
+            if(left<length || left<=0f){
+                if(left>0f && length>0f)parts.add(seg.copy(x2=seg.x1+dx*left/length,y2=seg.y1+dy*left/length))
+                return Cut(BankGeometry.Route(parts,false),null) to 0f
+            }
+            parts.add(seg)
+            left-=length
+        }
+        return c to left
+    }
+
+    fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float=(table.right-table.left)*1.38f,follow:Boolean=true):Prediction {
         val s=table.radius/14f
         val active=balls.filter { hypot(it.x-line.centerX,it.y-line.centerY)>table.radius*.90f }
         val from=line.copy(x=line.centerX,y=line.centerY)
-        val cut=cut(BankGeometry.trace(from,table),active,2*table.radius)
+        val (cut,energy)=limited(from,table,active,range)
         // Keep the original visual start when it lies before the first event.
         val segs=cut.route.segments.toMutableList()
         if(segs.isNotEmpty()){
@@ -565,36 +605,35 @@ internal object CollisionGeometry {
         }
         val primary=cut.route.copy(segments=segs)
         val hit=cut.hit?:return Prediction(primary,null)
-        val others=active.filter { it!=hit }
-        val extra=ArrayList<BankGeometry.Route>()
-        fun uncertain(route:BankGeometry.Route)=if(route.pocket)route.copy(marginalPocket=true)else route
-        // Equal-mass, centre-ball approximation. Use the instantaneous
-        // contact normal and tangential component at every collision.
-        // Limit depth and branch count; moved balls are no longer stationary obstacles.
-        fun branch(x:Float,y:Float,dx:Float,dy:Float,remaining:List<BallDot>,speed:Float,depth:Int):BankGeometry.Route? {
-            if(depth>3||speed<.14f||extra.size>=10)return null
-            val c=cut(BankGeometry.trace(AimLine(x,y,dx,dy),table),remaining,2*table.radius)
-            val route=uncertain(c.route)
-            if(depth>0&&route.segments.isNotEmpty())extra.add(route)
-            val b=c.hit?:return route
-            val still=remaining.filter{it!=b}
-            val normal=(c.ux*c.nx+c.uy*c.ny).coerceIn(0f,1f)
-            branch(b.x,b.y,c.nx,c.ny,still,speed*normal,depth+1)
-            val tx=c.ux-normal*c.nx;val ty=c.uy-normal*c.ny
-            val tangent=hypot(tx,ty)
-            if(tangent>.14f){
-                val end=c.route.segments.lastOrNull()
-                if(end!=null)branch(end.x2,end.y2,tx/tangent,ty/tangent,still,speed*tangent,depth+1)
-            }
-            return route
+        if(!follow)return Prediction(primary,null,hit)
+        val chain=ArrayList<BankGeometry.Route>()
+        val remaining=active.toMutableList()
+        var current=cut
+        var left=energy
+        // Only follow transfer to the next stationary ball. Removing each hit
+        // bounds the loop by the number of actual objects, including frozen clusters.
+        while(remaining.isNotEmpty()){
+            val ball=current.hit?:break
+            if(!remaining.remove(ball))break
+            val normal=(current.ux*current.nx+current.uy*current.ny).coerceIn(0f,1f)
+            left*=.94f*normal*normal
+            if(left<table.radius*.3f)break
+            val (next,rest)=limited(AimLine(ball.x,ball.y,current.nx,current.ny),table,remaining,left)
+            if(next.route.segments.isEmpty())break
+            chain.add(if(next.route.pocket)next.route.copy(marginalPocket=true)else next.route)
+            left=rest
+            current=next
         }
+        // Retain the first deflection for geometry checks, never fan it out on screen.
+        val extra=chain.drop(1).toMutableList()
         val normal=(cut.ux*cut.nx+cut.uy*cut.ny).coerceIn(0f,1f)
-        val secondary=branch(hit.x,hit.y,cut.nx,cut.ny,others,normal,0)
         val tx=cut.ux-normal*cut.nx;val ty=cut.uy-normal*cut.ny
-        val tangent=hypot(tx,ty)
         val end=cut.route.segments.lastOrNull()
-        if(end!=null&&tangent>.14f)branch(end.x2,end.y2,tx/tangent,ty/tangent,others,tangent,1)
-        return Prediction(primary,secondary,hit,extra)
+        if(end!=null&&hypot(tx,ty)>.14f){
+            val tangent=limited(AimLine(end.x2,end.y2,tx,ty),table,active.filter{it!=hit},energy*(1-normal*normal)).first.route
+            if(tangent.segments.isNotEmpty())extra.add(tangent)
+        }
+        return Prediction(primary,chain.firstOrNull(),hit,extra,chain)
     }
 
     private fun cut(route:BankGeometry.Route,balls:List<BallDot>,diameter:Float):Cut {

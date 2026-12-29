@@ -41,4 +41,35 @@ class ChainCollisionTest {
         assertEquals(32f,prediction.primary.segments.last().x2,.01f)
         assertEquals(BallDot(60f,100f),prediction.hit)
     }
+
+    @Test fun shortRangeCannotReachDistantBall(){
+        val p=CollisionGeometry.trace(AimLine(100f,100f,1f,0f),table,listOf(BallDot(250f,100f)),75f)
+        assertNull(p.hit)
+        assertEquals(175f,p.primary.segments.last().x2,.01f)
+    }
+    @Test fun grazingTransferDiesBeforeNextBall(){
+        val p=CollisionGeometry.trace(AimLine(100f,100f,1f,0f),table,listOf(BallDot(200f,127f),BallDot(226f,224f)),250f)
+        assertEquals(1,p.chain.size)
+        val leg=p.chain.first().segments.first()
+        assertTrue(hypot(leg.x2-leg.x1,leg.y2-leg.y1)<15f)
+    }
+    @Test fun closeClusterIsNotCappedAtThree(){
+        val p=CollisionGeometry.trace(AimLine(100f,100f,1f,0f),table,(1..5).map{BallDot(100f+29f*it,100f)},60f)
+        assertEquals(5,p.chain.size)
+    }
+    @Test fun railReducesRemainingRange(){
+        val p=CollisionGeometry.trace(AimLine(950f,100f,1f,0f),table,emptyList(),150f)
+        assertEquals(927f,p.primary.segments.last().x2,.01f)
+    }
+    @Test fun cuePreviewCannotSpawnBranches(){
+        val p=CollisionGeometry.trace(AimLine(100f,100f,1f,0f),table,listOf(BallDot(150f,100f)),200f,false)
+        assertNotNull(p.hit)
+        assertTrue(p.chain.isEmpty())
+    }
+    @Test fun firstCutAlsoSplitsRange(){
+        val a=AimPaths(AimLine(200f,200f,1f,1f),null,200f,200f,100f,200f,1f,0f)
+        val r=CollisionGeometry.ranges(a,table,emptyList())
+        assertEquals(640f,r.second,.01f)
+        assertEquals(601.6f,r.first,.01f)
+    }
 }
