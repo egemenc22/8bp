@@ -63,7 +63,7 @@ class OverlayService : Service() {
                 override fun onStop() { if(projection===p) disconnect() }
             }, Handler(Looper.getMainLooper()))
             if(guide==null)addWindows()
-            panel?.text="Stop"
+            panel?.text="⠿ Stop"
             lastFrame=android.os.SystemClock.elapsedRealtime()
             main.removeCallbacks(watch)
             main.postDelayed(watch,500)
@@ -120,7 +120,10 @@ class OverlayService : Service() {
             }
             val age=now-ballTime
             if(ballTime==0L||age>=150L||(changed&&age>=65L)){
-                ballCache=CollisionGeometry.scan(pixels,w,h,bounds).filterNot { ClothPrint.matches(pixels,w,h,bounds,it.x.toDouble(),it.y.toDouble()) }
+                ballCache=CollisionGeometry.scan(pixels,w,h,bounds).filterNot { b ->
+                    bounds.pockets.any { hypot(b.x-it.first,b.y-it.second)<bounds.radius*1.65f } ||
+                        ClothPrint.matches(pixels,w,h,bounds,b.x.toDouble(),b.y.toDouble())
+                }
                 ballStamp=ballCache.map { SceneStability.sample(pixels,w,h,it,bounds.radius) }
                 ballTime=android.os.SystemClock.elapsedRealtime()
             }else if(changed){
@@ -181,16 +184,21 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(v, params)
         val d=resources.displayMetrics.density
-        val lp=WindowManager.LayoutParams((76*d).toInt(),(40*d).toInt(),type,
+        val lp=WindowManager.LayoutParams((68*d).toInt(),(36*d).toInt(),type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT)
         lp.gravity=Gravity.TOP or Gravity.START
-        lp.x=(8*d).toInt();lp.y=(8*d).toInt()
+        val prefs=getSharedPreferences("floatingControl",Context.MODE_PRIVATE)
+        fun place(w:Int,h:Int){
+            lp.x=(max(0,w-lp.width)*prefs.getFloat("x",.012f)).roundToInt()
+            lp.y=(max(0,h-lp.height)*prefs.getFloat("y",.955f)).roundToInt()
+        }
+        place(resources.displayMetrics.widthPixels,resources.displayMetrics.heightPixels)
         val button=android.widget.TextView(this).apply {
             gravity=Gravity.CENTER
             setTextColor(Color.WHITE)
-            textSize=15f
+            textSize=13f
             background=android.graphics.drawable.GradientDrawable().apply {
-                setColor(0xdd152333.toInt());cornerRadius=12*d
+                setColor(0xdd152333.toInt());cornerRadius=8*d;setStroke(max(1,d.toInt()),0xff55dcd0.toInt())
             }
             setOnClickListener {
                 if(projection!=null)disconnect()
@@ -214,12 +222,23 @@ class OverlayService : Service() {
                         wm.updateViewLayout(view,lp)
                     }
                 }
-                android.view.MotionEvent.ACTION_UP -> if(!drag)view.performClick()
+                android.view.MotionEvent.ACTION_UP -> {
+                    if(!drag)view.performClick()
+                    else prefs.edit().putFloat("x",lp.x.toFloat()/max(1,v.width-view.width))
+                        .putFloat("y",lp.y.toFloat()/max(1,v.height-view.height)).apply()
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> drag=false
             }
             true
         }
         panel=button
         wm.addView(button,lp)
+        v.addOnLayoutChangeListener { _,l,t,r,b,ol,ot,oright,ob ->
+            if(button.isAttachedToWindow && (r-l!=oright-ol || b-t!=ob-ot)){
+                place(r-l,b-t)
+                wm.updateViewLayout(button,lp)
+            }
+        }
     }
 
     private var panel:android.widget.TextView?=null
@@ -240,7 +259,7 @@ class OverlayService : Service() {
         projection=null
         resetScene=true
         guide?.update(null,0,0)
-        panel?.text="Start"
+        panel?.text="⠿ Start"
         runCatching { capture?.stop() }
         capture=null
         runCatching { old?.stop() }
@@ -317,7 +336,7 @@ private class ExtensionView(context: Context) : View(context) {
         var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
-            val prediction = CollisionGeometry.trace(cue, table, obstacles,ranges.second,false,preview=true)
+            val prediction = CollisionGeometry.cuePreview(cue,table,obstacles,ranges.second,paths.target==null)
             cuePrediction=prediction
             val route = prediction.primary
             paint.color = if (route.pocket && !route.marginalPocket) Color.rgb(255,65,65) else if(route.marginalPocket) Color.rgb(255,155,35) else Color.rgb(60,200,255)
@@ -333,10 +352,11 @@ private class ExtensionView(context: Context) : View(context) {
         // If both branches claim the same stationary ball, the collision
         // sequence is ambiguous without speeds. Suppress conflicting routes.
         val shared=target?.hit!=null && target.hit==cuePrediction?.hit
-        if(!shared && target!=null){
+        val transfer=target ?: cuePrediction
+        if(!shared && transfer!=null){
             val colors=intArrayOf(Color.rgb(246,95,255),Color.rgb(255,145,35),Color.rgb(103,255,139),Color.rgb(255,123,161))
-            for((i,route) in target.chain.withIndex()){
-                paint.color=colors[i%colors.size]
+            for((i,route) in transfer.chain.withIndex()){
+                paint.color=if(target==null && i==0)Color.rgb(255,230,30) else colors[(if(target==null)i-1 else i)%colors.size]
                 paint.strokeWidth=max(1.8f,2.5f*s)
                 paint.pathEffect=null
                 val start=route.segments.firstOrNull()?:continue
@@ -493,7 +513,7 @@ internal object CollisionGeometry {
     }
 
     private fun limited(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float,preview:Boolean=false):Pair<Cut,Float>{
-        val c=cut(BankGeometry.trace(line,table,if(preview) 8 else 1),balls,2*table.radius)
+        val c=cut(BankGeometry.trace(line,table,if(preview) 8 else 1,calibrated=preview),balls,2*table.radius)
         var left=range.coerceAtLeast(0f)
         val parts=ArrayList<BankGeometry.Segment>()
         for((i,seg) in c.route.segments.withIndex()){
@@ -518,9 +538,19 @@ internal object CollisionGeometry {
         return c to left
     }
 
+    fun cuePreview(cue:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float,bankFirst:Boolean):Prediction {
+        // The ring is measured on the cushion. Follow the first struck
+        // object after the bank, without spawning a second cue branch.
+        return trace(cue,table,balls,range,follow=bankFirst,preview=true)
+    }
+
     fun trace(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float=(table.right-table.left)*1.38f,follow:Boolean=true,preview:Boolean=false):Prediction {
         val s=table.radius/14f
-        val active=balls.filter { hypot(it.x-line.centerX,it.y-line.centerY)>table.radius*.90f }
+        val active=balls.filter { b ->
+            val clearance=if(preview && follow)1.82f else .90f
+            hypot(b.x-line.centerX,b.y-line.centerY)>table.radius*clearance &&
+                table.pockets.none { hypot(b.x-it.first,b.y-it.second)<table.radius*1.65f }
+        }
         val from=line.copy(x=line.centerX,y=line.centerY)
         val (cut,energy)=limited(from,table,active,range,preview)
         // Keep the original visual start when it lies before the first event.
@@ -896,4 +926,5 @@ internal object SceneStability {
             }
     }
 }
+
 

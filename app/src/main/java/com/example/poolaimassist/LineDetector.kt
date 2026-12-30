@@ -405,7 +405,7 @@ internal object LineDetector {
 internal object BankGeometry {
     data class Segment(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
     data class Route(val segments: List<Segment>, val pocket: Boolean, val marginalPocket:Boolean=false)
-    fun trace(line: AimLine, table: TableGeometry, rebounds:Int=1): Route {
+    fun trace(line: AimLine, table: TableGeometry, rebounds:Int=1, calibrated:Boolean=false): Route {
         val s=table.radius/14f
         val left=table.left; val right=table.right
         val top=table.top; val bottom=table.bottom
@@ -456,12 +456,17 @@ internal object BankGeometry {
                 val side=abs(px-(left+right)/2)<8*s
                 val outwardY=if(py<(top+bottom)/2) -dy else dy
                 val outwardX=if(px<(left+right)/2) -dx else dx
-                val open=if(side) hitY && outwardY>.38f && abs(px-ex)<22*s && cross<17*s
+                val open=if(side) hitY && outwardY>.38f && abs(px-ex)<20*s && cross<23*s
                     else outwardX>.08f && outwardY>.08f && abs(px-ex)<49*s &&
                         abs(py-ey)<49*s && cross<24*s
-                if(open && along>=dist && along-dist<=68*s && along<pocketDist){
+                // Do not reflect from the imaginary square inside a corner mouth.
+                val jaw=!side && outwardX>0f && outwardY>0f &&
+                    abs(ex-(if(px<(left+right)/2)left else right))<19*s &&
+                    abs(ey-(if(py<(top+bottom)/2)top else bottom))<19*s &&
+                    cross<27*s
+                if((open || jaw) && along>=dist && along-dist<=68*s && along<pocketDist){
                     pocketDist=if(side) dist else max(dist,along-sqrt(max(0f,mouth*mouth-cross*cross)))
-                    marginal=cross>11*s || !PocketConfidence.central(cross,travel+along,s,step)
+                    marginal=jaw && !open || cross>11*s || !PocketConfidence.central(cross,travel+along,s,step)
                     continue
                 }
                 if(along>=0f && along<=dist+60*s && cross<mouth &&
@@ -484,8 +489,14 @@ internal object BankGeometry {
             if(end>startGap) result.add(Segment(x+dx*startGap,y+dy*startGap,x+dx*end,y+dy*end))
             if(pocketDist.isFinite())return Route(result,true,marginal)
             travel+=max(0f,dist)
-            if(hitX) dx=-dx
-            if(hitY) dy=-dy
+            // Measured first bank at full power: normal/tangential speed
+            // ratio changed from .75816 to .70930. Do not compound the
+            // correction over later, slower rebounds or double-rail hits.
+            val k=if(calibrated && step==0 && hitX!=hitY) .93555f else 1f
+            if(hitX) dx=-dx*k
+            if(hitY) dy=-dy*k
+            val speed=hypot(dx,dy)
+            dx/=speed;dy/=speed
             x=ex.coerceIn(left,right); y=ey.coerceIn(top,bottom)
         }
         return Route(result,false)
@@ -871,3 +882,4 @@ internal object GuideSpine {
         return Fit(seed+delta,offset*2.0/3.0)
     }
 }
+
