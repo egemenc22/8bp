@@ -266,8 +266,12 @@ class OverlayService : Service() {
             val clip=recorder?:return
             val now=android.os.SystemClock.elapsedRealtime()
             val start=clip.recordingSince
-            if(start==0L && now-requestedAt>12000L){finishRecord();return}
-            val sec=(now-start)/1000
+            if(start==0L && now-requestedAt>12000L){
+                clip.timeout()
+                finishRecord()
+                return
+            }
+            val sec=(clip.lastWritten-start).coerceAtLeast(0L)/1000
             val text=if(start==0L)"■ …" else "■ %d:%02d".format(sec/60,sec%60)
             if(recordButton?.text?.toString()!=text)recordButton?.text=text
             main.postDelayed(this,500)

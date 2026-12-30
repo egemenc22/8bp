@@ -29,7 +29,7 @@ internal class ClipWriter(private val context:Context,
     @Volatile private var busy=false
     private var frame:Bitmap?=null
     private var startUs=0L
-    private var lastUs=-1L
+    @Volatile private var lastUs=-1L
     private var codec:MediaCodec?=null
     private var mux:MediaMuxer?=null
     private var track=-1
@@ -37,7 +37,9 @@ internal class ClipWriter(private val context:Context,
     private var rgb=IntArray(0)
     private val info=MediaCodec.BufferInfo()
     private var surface:EncoderSurface?=null
-    private var stage="Görüntü alma"
+    @Volatile private var stage="Görüntü alma"
+    @Volatile var lastWritten=0L
+        private set
     @Volatile var recordingSince=0L
         private set
     private val file=File(context.noBackupFilesDir,"LineExtender-"+System.currentTimeMillis()+".mp4")
@@ -163,7 +165,8 @@ internal class ClipWriter(private val context:Context,
                     if(info.size>0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                         mux!!.writeSampleData(track,checkNotNull(c.getOutputBuffer(id)),info)
                         written++
-                        if(recordingSince==0L)recordingSince=SystemClock.elapsedRealtime()
+                        lastWritten=SystemClock.elapsedRealtime()
+                        if(recordingSince==0L)recordingSince=lastWritten
                     }
                 }finally{c.releaseOutputBuffer(id,false)}
                 if((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)return
@@ -194,6 +197,10 @@ internal class ClipWriter(private val context:Context,
     }
 
     @Volatile private var failure:Exception?=null
+    fun timeout(){
+        stage="Kayıt beklemesi"
+        fail(IllegalStateException(if(lastUs<0)"Ekran görüntüsü gelmedi" else "Kodlayıcı çıktı vermedi"))
+    }
     private fun fail(e:Exception){failure=e;finish()}
     @Synchronized fun finish(){
         if(closed)return
@@ -235,7 +242,7 @@ internal class ClipWriter(private val context:Context,
             }catch(e:Exception){
                 val issue=reason?:e
                 android.util.Log.e("LineExtender",stage,issue)
-                if(file.length()==0L)file.delete()
+                if(written==0 || file.length()==0L)file.delete()
                 if(stage=="Galeriye aktarma")"Galeriye aktarılamadı • Video kurtar'a bas"
                 else "$stage: "+(issue.message?:issue.javaClass.simpleName).take(100)
             }
