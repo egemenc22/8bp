@@ -260,22 +260,39 @@ class OverlayService : Service() {
     private var recordButton:android.widget.TextView?=null
     @Volatile private var recorder:ClipWriter?=null
     private fun toast(message:String)=android.widget.Toast.makeText(applicationContext,message,android.widget.Toast.LENGTH_SHORT).show()
+    private var requestedAt=0L
+    private val timer=object:Runnable{
+        override fun run(){
+            val clip=recorder?:return
+            val now=android.os.SystemClock.elapsedRealtime()
+            val start=clip.recordingSince
+            if(start==0L && now-requestedAt>12000L){finishRecord();return}
+            val sec=(now-start)/1000
+            val text=if(start==0L)"■ …" else "■ %d:%02d".format(sec/60,sec%60)
+            if(recordButton?.text?.toString()!=text)recordButton?.text=text
+            main.postDelayed(this,500)
+        }
+    }
     private fun toggleRecord(){
         if(recorder!=null){ finishRecord();return }
         if(projection==null){toast("Önce Start’a bas");return}
-        recordButton?.apply { text="■ BİTİR";setBackgroundColor(0xffbd263b.toInt()) }
+        recordButton?.apply { text="■ …";textSize=11f;setBackgroundColor(0xffbd263b.toInt()) }
         recorder=ClipWriter(applicationContext){ writer,message ->
             main.post {
                 if(recorder===writer)recorder=null
                 if(recorder==null)recordButton?.apply {
-                    text="● REC";isEnabled=true;setBackgroundColor(0xe0242430.toInt())
+                    text="● REC";textSize=12f;isEnabled=true;setBackgroundColor(0xe0242430.toInt())
                 }
                 toast(message)
             }
         }
-        toast("Ekran kaydı başladı • Sessiz MP4")
+        requestedAt=android.os.SystemClock.elapsedRealtime()
+        main.removeCallbacks(timer)
+        main.post(timer)
+        toast("Sessiz kayıt hazırlanıyor • Bitirmek için sayaca bas")
     }
     private fun finishRecord(){
+        main.removeCallbacks(timer)
         val writer=recorder?:return
         recorder=null
         recordButton?.apply {text="…";isEnabled=false}

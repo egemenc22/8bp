@@ -7,6 +7,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaExtractor
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -34,7 +36,11 @@ internal class ClipWriter(private val context:Context,
     private var written=0
     private var rgb=IntArray(0)
     private val info=MediaCodec.BufferInfo()
-    private val file=File(context.cacheDir,"LineExtender-"+System.currentTimeMillis()+".mp4")
+    private var surface:EncoderSurface?=null
+    private var stage="Görüntü alma"
+    @Volatile var recordingSince=0L
+        private set
+    private val file=File(context.noBackupFilesDir,"LineExtender-"+System.currentTimeMillis()+".mp4")
 
     @Synchronized fun offer(src:Bitmap,overlay:((Canvas)->Unit)?){
         if(closed || busy)return
@@ -59,23 +65,64 @@ internal class ClipWriter(private val context:Context,
         }catch(e:Exception){fail(e)}
     }
 
+    private fun release(){
+        runCatching {surface?.close()};surface=null
+        runCatching {codec?.stop()};runCatching {codec?.release()};codec=null
+        runCatching {mux?.release()};mux=null
+    }
+
     private fun encode(pic:Bitmap,pts:Long){
-        val w=pic.width;val h=pic.height
-        val c=codec?:MediaCodec.createEncoderByType("video/avc").also{
-            codec=it
-            rgb=IntArray(w*h)
-            val format=MediaFormat.createVideoFormat("video/avc",w,h).apply{
-                setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE,4500000)
-                setInteger(MediaFormat.KEY_FRAME_RATE,20)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
+        if(codec==null){
+            stage="H.264 başlatma"
+            val types=listOf(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            val encoders=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter{it.isEncoder &&
+                it.supportedTypes.any{mime->mime.equals("video/avc",true)}}
+            var last:Exception?=null
+            for(type in types)for(device in encoders){
+                try{
+                    val caps=device.getCapabilitiesForType("video/avc")
+                    if(type !in caps.colorFormats || !caps.videoCapabilities.isSizeSupported(pic.width,pic.height))continue
+                    val c=MediaCodec.createByCodecName(device.name)
+                    codec=c
+                    val fmt=MediaFormat.createVideoFormat("video/avc",pic.width,pic.height).apply{
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT,type)
+                        setInteger(MediaFormat.KEY_BIT_RATE,caps.videoCapabilities.bitrateRange.clamp(4000000))
+                        setInteger(MediaFormat.KEY_FRAME_RATE,20)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
+                    }
+                    c.configure(fmt,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    if(type==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface){
+                        surface=EncoderSurface(c.createInputSurface())
+                        surface!!.start()
+                    }else rgb=IntArray(pic.width*pic.height)
+                    c.start()
+                    mux=MediaMuxer(file.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    submit(c,pic,pts)
+                    check(lastUs>=0){"İlk kare alınamadı"}
+                    return
+                }catch(e:Exception){
+                    android.util.Log.w("LineExtender","Encoder "+device.name+" failed",e)
+                    last=e;release();lastUs=-1L;track=-1;written=0
+                }
             }
-            it.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
-            it.start()
-            mux=MediaMuxer(file.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            throw last?:IllegalStateException("Uyumlu H.264 kodlayıcı yok")
         }
+        submit(checkNotNull(codec),pic,pts)
+    }
+
+    private fun submit(c:MediaCodec,pic:Bitmap,pts:Long){
+        val w=pic.width;val h=pic.height
+        stage="Kare kodlama"
         drain(c,false)
-        val id=c.dequeueInputBuffer(12000)
+        surface?.let{
+            val timestamp=max(pts,lastUs+1)
+            it.draw(pic,timestamp)
+            lastUs=timestamp
+            drain(c,false)
+            return
+        }
+        val id=c.dequeueInputBuffer(50000)
         if(id<0)return
         val img=checkNotNull(c.getInputImage(id))
         val planes=img.planes
@@ -104,6 +151,7 @@ internal class ClipWriter(private val context:Context,
         val deadline=SystemClock.elapsedRealtime()+3000
         while(true){
             val id=c.dequeueOutputBuffer(info,if(end)20000L else 0L)
+            if(end)check(SystemClock.elapsedRealtime()<deadline){"Kodlayıcı zaman aşımı"}
             if(id==MediaCodec.INFO_TRY_AGAIN_LATER){
                 if(!end)return
                 check(SystemClock.elapsedRealtime()<deadline)
@@ -115,6 +163,7 @@ internal class ClipWriter(private val context:Context,
                     if(info.size>0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                         mux!!.writeSampleData(track,checkNotNull(c.getOutputBuffer(id)),info)
                         written++
+                        if(recordingSince==0L)recordingSince=SystemClock.elapsedRealtime()
                     }
                 }finally{c.releaseOutputBuffer(id,false)}
                 if((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)return
@@ -122,26 +171,25 @@ internal class ClipWriter(private val context:Context,
         }
     }
 
-    private fun save():String{
+    private fun save(file:File):String{
         val movies=Environment.DIRECTORY_MOVIES
         if(Build.VERSION.SDK_INT<29){
-            val dir=checkNotNull(context.getExternalFilesDir(movies))
-            file.copyTo(File(dir,file.name))
-            return "Video uygulamanın Movies klasörüne kaydedildi"
+            return "Kaydı uygulamadaki Video kurtar ile dışa aktar"
         }
         val resolver=context.contentResolver
         val data=ContentValues().apply{
-            put(MediaStore.Video.Media.DISPLAY_NAME,file.name)
+            put(MediaStore.Video.Media.DISPLAY_NAME,file.name.removePrefix("ready-"))
             put(MediaStore.Video.Media.MIME_TYPE,"video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH,"$movies/LineExtender")
             put(MediaStore.Video.Media.IS_PENDING,1)
         }
         val uri=checkNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,data))
         try{
-            checkNotNull(resolver.openOutputStream(uri)).use { out->file.inputStream().use { it.copyTo(out) } }
+            checkNotNull(resolver.openOutputStream(uri)).use { out->file.inputStream().use { check(it.copyTo(out)==file.length()) } }
             data.clear();data.put(MediaStore.Video.Media.IS_PENDING,0)
             check(resolver.update(uri,data,null,null)>0)
         }catch(e:Exception){resolver.delete(uri,null,null);throw e}
+        file.delete()
         return "Galeriye kaydedildi • Movies/LineExtender"
     }
 
@@ -151,26 +199,47 @@ internal class ClipWriter(private val context:Context,
         if(closed)return
         closed=true
         worker.execute {
-            val message=try{
-                try{
-                    failure?.let {throw it}
-                    val c=checkNotNull(codec)
+            var reason:Exception?=failure
+            try{
+                if(reason==null){
+                    stage="MP4 tamamlama"
+                    val c=checkNotNull(codec){"Görüntü gelmedi"}
                     drain(c,false)
-                    val id=c.dequeueInputBuffer(500000)
-                    check(id>=0)
-                    c.queueInputBuffer(id,0,0,lastUs+50000,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    if(surface!=null)c.signalEndOfInputStream()
+                    else{
+                        val id=c.dequeueInputBuffer(500000)
+                        check(id>=0)
+                        c.queueInputBuffer(id,0,0,lastUs+50000,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    }
                     drain(c,true)
-                    check(track>=0 && written>0)
-                    mux!!.stop()
-                }finally{
-                    runCatching {codec?.stop()};runCatching {codec?.release()}
-                    runCatching {mux?.release()};frame?.recycle()
                 }
-                save()
+            }catch(e:Exception){reason=e}
+            try{
+                if(track>=0 && written>0)mux?.stop()
+            }catch(e:Exception){if(reason==null)reason=e}
+            finally{release();frame?.recycle()}
+            val message=try{
+                check(file.length()>0 && written>0) { "Video karesi yok" }
+                val reader=MediaExtractor()
+                try{
+                    reader.setDataSource(file.absolutePath)
+                    check(reader.trackCount>0)
+                    reader.selectTrack(0)
+                    check(reader.sampleTime>=0)
+                }finally{reader.release()}
+                val ready=File(file.parentFile,"ready-"+file.name)
+                check(file.renameTo(ready))
+                stage="Galeriye aktarma"
+                val result=save(ready)
+                if(reason==null)result else "Kısmi kayıt • "+result
             }catch(e:Exception){
-                android.util.Log.e("LineExtender","Recording failed",e)
-                if(lastUs<0 && failure==null)"Kayıt için görüntü gelmedi" else "Video kaydedilemedi"
-            }finally{file.delete()}
+                val issue=reason?:e
+                android.util.Log.e("LineExtender",stage,issue)
+                if(file.length()==0L)file.delete()
+                if(stage=="Galeriye aktarma")"Galeriye aktarılamadı • Video kurtar'a bas"
+                else "$stage: "+(issue.message?:issue.javaClass.simpleName).take(100)
+            }
+            context.getSharedPreferences("clips",Context.MODE_PRIVATE).edit().putString("result",message).apply()
             done(this,message)
         }
         worker.shutdown()

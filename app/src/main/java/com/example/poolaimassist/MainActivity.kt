@@ -17,6 +17,45 @@ import androidx.core.app.ActivityCompat
 
 class MainActivity : AppCompatActivity() {
 
+    private var exportName:String?=null
+    private lateinit var clipStatus:TextView
+    private lateinit var exportButton:Button
+    private fun refreshClips(){
+        val files=noBackupFilesDir.listFiles()?.filter{it.name.startsWith("ready-LineExtender-") && it.extension=="mp4"}.orEmpty()
+        clipStatus.text=getSharedPreferences("clips",MODE_PRIVATE).getString("result","")
+        exportButton.visibility=if(files.isEmpty())android.view.View.GONE else android.view.View.VISIBLE
+        exportButton.text="Video kurtar ("+files.size+")"
+    }
+
+    private val exporter=registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")){ uri->
+        val name=exportName
+        if(uri!=null && name!=null){
+            val src=java.io.File(noBackupFilesDir,name)
+            exportButton.isEnabled=false
+            Thread{
+                val result=runCatching {
+                    check(src.length()>0)
+                    checkNotNull(contentResolver.openOutputStream(uri)).use{ out->
+                        src.inputStream().use{ check(it.copyTo(out)==src.length()) }
+                    }
+                    src.delete()
+                    "Video kaydedildi"
+                }.getOrElse{"Kopya saklandı • "+it.javaClass.simpleName}
+                getSharedPreferences("clips",MODE_PRIVATE).edit().putString("result",result).apply()
+                runOnUiThread { exportButton.isEnabled=true;refreshClips() }
+            }.start()
+        }
+    }
+
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putString("exportName",exportName)
+        super.onSaveInstanceState(outState)
+    }
+    override fun onResume(){
+        super.onResume()
+        refreshClips()
+    }
+
     private lateinit var statusText: TextView
 
     private val projectionLauncher = registerForActivityResult(
@@ -52,7 +91,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Start/Stop kutusunu sürükleyebilirsin. REC tüm ekranı çizgilerle birlikte sessiz kaydeder. BİTİR videoyu kaydeder, çizgiler açık kalır. Tamamen kapatmak için bildirimi veya bu ekranı kullan."
+            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Start/Stop kutusunu sürükleyebilirsin. REC tüm ekranı çizgilerle birlikte sessiz kaydeder. Kırmızı sayaca basınca video kaydedilir, çizgiler açık kalır. Tamamen kapatmak için bildirimi veya bu ekranı kullan."
         }
         root.addView(statusText)
 
@@ -74,7 +113,19 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(stopBtn)
 
-        setContentView(root)
+        exportName=savedInstanceState?.getString("exportName")
+        clipStatus=TextView(this).apply { setPadding(0,16,0,12) }
+        root.addView(clipStatus)
+        exportButton=Button(this).apply {
+            setOnClickListener {
+                val clip=noBackupFilesDir.listFiles()?.filter { it.name.startsWith("ready-LineExtender-") && it.extension=="mp4" }
+                    ?.maxByOrNull{it.lastModified()} ?: return@setOnClickListener
+                exportName=clip.name
+                exporter.launch(clip.name.removePrefix("ready-"))
+            }
+        }
+        root.addView(exportButton)
+        setContentView(android.widget.ScrollView(this).apply{addView(root)})
 
         if(savedInstanceState==null && intent.getBooleanExtra("resumeGuide",false)){
             intent.removeExtra("resumeGuide")
