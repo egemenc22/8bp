@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Oyun içindeki Start/Stop düğmesini sürükleyebilirsin. Tamamen kapatmak için bildirimi veya bu ekranı kullan."
+            text = "Üstte gösterme iznini ver, Başlat’a bas ve tüm ekranı paylaş. Start/Stop kutusunu sürükleyebilirsin. REC tüm ekranı çizgilerle birlikte sessiz kaydeder. BİTİR videoyu kaydeder, çizgiler açık kalır. Tamamen kapatmak için bildirimi veya bu ekranı kullan."
         }
         root.addView(statusText)
 
@@ -109,4 +109,5 @@ class MainActivity : AppCompatActivity() {
         projectionLauncher.launch(projectionManager.createScreenCaptureIntent())
     }
 }
+
 

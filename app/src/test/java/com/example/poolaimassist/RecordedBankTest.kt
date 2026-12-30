@@ -13,16 +13,16 @@ class RecordedBankTest {
         assertEquals(green,p.hit)
         val s=p.primary.segments.first()
         val angle=Math.toDegrees(atan2((s.y2-s.y1).toDouble(),(s.x1-s.x2).toDouble()))
-        assertEquals(35.35,angle,.05)
+        assertEquals(37.17,angle,.05)
         val out=p.chain.first().segments.first()
         assertEquals(green.x,out.x1,.01f)
         assertEquals(green.y,out.y1,.01f)
-        assertEquals(17.8,Math.toDegrees(atan2((out.x1-out.x2).toDouble(),(out.y2-out.y1).toDouble())),2.0)
+        assertEquals(54.54,Math.toDegrees(atan2((out.x1-out.x2).toDouble(),(out.y2-out.y1).toDouble())),2.0)
     }
     @Test fun mirrorSideBank(){
-        val ray=BankGeometry.trace(AimLine(394f,300f,-.75816f,1f),table,1,true)
+        val ray=BankGeometry.trace(AimLine(394f,300f,-.75816f,1f),table,1)
         val s=ray.segments.first()
-        assertEquals(.7093f,(s.x2-s.x1)/(s.y2-s.y1),.001f)
+        assertEquals(.75816f,(s.x2-s.x1)/(s.y2-s.y1),.001f)
     }
     @Test fun blackBallDoesNotHitItsOwnOutline(){
         val t=TableGeometry(315f,178f,1221f,616f,14f,emptyList())

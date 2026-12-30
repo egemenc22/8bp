@@ -78,6 +78,7 @@ class OverlayService : Service() {
 
     private fun processFrame(bitmap: Bitmap, session:MediaProjection) {
         lastFrame=android.os.SystemClock.elapsedRealtime()
+        recorder?.offer(bitmap,guide?.captureOverlay())
         if(resetScene){lastW=0;resetScene=false}
         var sampled = bitmap
         try {
@@ -184,7 +185,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         wm.addView(v, params)
         val d=resources.displayMetrics.density
-        val lp=WindowManager.LayoutParams((68*d).toInt(),(36*d).toInt(),type,
+        val lp=WindowManager.LayoutParams((121*d).toInt(),(38*d).toInt(),type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT)
         lp.gravity=Gravity.TOP or Gravity.START
         val prefs=getSharedPreferences("floatingControl",Context.MODE_PRIVATE)
@@ -207,6 +208,19 @@ class OverlayService : Service() {
                     .putExtra("resumeGuide",true))
             }
         }
+        val bar=android.widget.LinearLayout(this)
+        val rec=android.widget.TextView(this).apply {
+            gravity=Gravity.CENTER
+            textSize=12f
+            text="● REC"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xe0242430.toInt())
+            setOnClickListener { toggleRecord() }
+        }
+        bar.addView(button,android.widget.LinearLayout.LayoutParams(0,-1,68f))
+        bar.addView(rec,android.widget.LinearLayout.LayoutParams(0,-1,53f))
+        recordButton=rec
+        panelRoot=bar
         var x=0f;var y=0f;var ox=0;var oy=0;var drag=false
         button.setOnTouchListener { view,e ->
             when(e.actionMasked){
@@ -217,31 +231,56 @@ class OverlayService : Service() {
                     val dx=e.rawX-x;val dy=e.rawY-y
                     if(hypot(dx,dy)>6*d)drag=true
                     if(drag){
-                        lp.x=(ox+dx).roundToInt().coerceIn(0,max(0,v.width-view.width))
-                        lp.y=(oy+dy).roundToInt().coerceIn(0,max(0,v.height-view.height))
-                        wm.updateViewLayout(view,lp)
+                        lp.x=(ox+dx).roundToInt().coerceIn(0,max(0,v.width-bar.width))
+                        lp.y=(oy+dy).roundToInt().coerceIn(0,max(0,v.height-bar.height))
+                        wm.updateViewLayout(bar,lp)
                     }
                 }
                 android.view.MotionEvent.ACTION_UP -> {
                     if(!drag)view.performClick()
-                    else prefs.edit().putFloat("x",lp.x.toFloat()/max(1,v.width-view.width))
-                        .putFloat("y",lp.y.toFloat()/max(1,v.height-view.height)).apply()
+                    else prefs.edit().putFloat("x",lp.x.toFloat()/max(1,v.width-bar.width))
+                        .putFloat("y",lp.y.toFloat()/max(1,v.height-bar.height)).apply()
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> drag=false
             }
             true
         }
         panel=button
-        wm.addView(button,lp)
+        wm.addView(bar,lp)
         v.addOnLayoutChangeListener { _,l,t,r,b,ol,ot,oright,ob ->
             if(button.isAttachedToWindow && (r-l!=oright-ol || b-t!=ob-ot)){
                 place(r-l,b-t)
-                wm.updateViewLayout(button,lp)
+                wm.updateViewLayout(bar,lp)
             }
         }
     }
 
     private var panel:android.widget.TextView?=null
+    private var panelRoot:View?=null
+    private var recordButton:android.widget.TextView?=null
+    @Volatile private var recorder:ClipWriter?=null
+    private fun toast(message:String)=android.widget.Toast.makeText(applicationContext,message,android.widget.Toast.LENGTH_SHORT).show()
+    private fun toggleRecord(){
+        if(recorder!=null){ finishRecord();return }
+        if(projection==null){toast("Önce Start’a bas");return}
+        recordButton?.apply { text="■ BİTİR";setBackgroundColor(0xffbd263b.toInt()) }
+        recorder=ClipWriter(applicationContext){ writer,message ->
+            main.post {
+                if(recorder===writer)recorder=null
+                if(recorder==null)recordButton?.apply {
+                    text="● REC";isEnabled=true;setBackgroundColor(0xe0242430.toInt())
+                }
+                toast(message)
+            }
+        }
+        toast("Ekran kaydı başladı • Sessiz MP4")
+    }
+    private fun finishRecord(){
+        val writer=recorder?:return
+        recorder=null
+        recordButton?.apply {text="…";isEnabled=false}
+        writer.finish()
+    }
     private val main=Handler(Looper.getMainLooper())
     @Volatile private var lastFrame=0L
     @Volatile private var resetScene=true
@@ -250,10 +289,11 @@ class OverlayService : Service() {
             if(projection==null)return
             val age=android.os.SystemClock.elapsedRealtime()-lastFrame
             if(age>850)guide?.update(null,0,0)
-            if(age>4500)disconnect() else main.postDelayed(this,300)
+            if(age>4500 && recorder==null)disconnect() else main.postDelayed(this,300)
         }
     }
     private fun disconnect(){
+        finishRecord()
         main.removeCallbacks(watch)
         val old=projection
         projection=null
@@ -283,8 +323,9 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        finishRecord()
         main.removeCallbacks(watch)
-        panel?.let { runCatching { windowManager?.removeView(it) } }
+        panelRoot?.let { runCatching { windowManager?.removeView(it) } }
         runCatching { capture?.stop() }
         capture = null
         guide?.let { runCatching { windowManager?.removeView(it) } }
@@ -310,10 +351,19 @@ private class ExtensionView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val f = frame
+        getLocationOnScreen(origin)
+        render(canvas,frame,origin,paint)
+    }
+
+    fun captureOverlay(): (Canvas)->Unit {
+        val snapshot=frame
+        return { canvas -> render(canvas,snapshot,intArrayOf(0,0),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { style=Paint.Style.STROKE }) }
+    }
+
+    private fun render(canvas:Canvas,f:Frame,origin:IntArray,paint:Paint){
         val table=f.table?:return
         if (f.w == 0 || f.h == 0) return
-        getLocationOnScreen(origin)
         val s = f.w / 1536f
         paint.strokeWidth = max(2.0f, 2.6f * s)
         val paths=f.paths?:return
@@ -332,7 +382,7 @@ private class ExtensionView(context: Context) : View(context) {
             canvas.drawLine(segment.x1-origin[0], segment.y1-origin[1],
                 segment.x2-origin[0], segment.y2-origin[1], paint)
         }
-        drawPocketWarning(canvas,target?.primary,s)
+        drawPocketWarning(canvas,target?.primary,s,origin,paint)
         var cuePrediction:CollisionGeometry.Prediction?=null
         paths.cue?.let { cue ->
             val obstacles = f.balls.filter { b -> paths.target?.let { hypot(b.x-it.centerX,b.y-it.centerY)>18*s } ?: true }
@@ -347,13 +397,11 @@ private class ExtensionView(context: Context) : View(context) {
                     segment.x2-origin[0], segment.y2-origin[1], paint)
             }
             paint.pathEffect = null
-            drawPocketWarning(canvas,route,s)
+            drawPocketWarning(canvas,route,s,origin,paint)
         }
-        // If both branches claim the same stationary ball, the collision
-        // sequence is ambiguous without speeds. Suppress conflicting routes.
-        val shared=target?.hit!=null && target.hit==cuePrediction?.hit
+        // A later cue-ball arrival must never hide the earlier object chain.
         val transfer=target ?: cuePrediction
-        if(!shared && transfer!=null){
+        if(transfer!=null){
             val colors=intArrayOf(Color.rgb(246,95,255),Color.rgb(255,145,35),Color.rgb(103,255,139),Color.rgb(255,123,161))
             for((i,route) in transfer.chain.withIndex()){
                 paint.color=if(target==null && i==0)Color.rgb(255,230,30) else colors[(if(target==null)i-1 else i)%colors.size]
@@ -362,14 +410,14 @@ private class ExtensionView(context: Context) : View(context) {
                 val start=route.segments.firstOrNull()?:continue
                 canvas.drawCircle(start.x1-origin[0],start.y1-origin[1],3.6f*s,paint)
                 for(seg in route.segments)canvas.drawLine(seg.x1-origin[0],seg.y1-origin[1],seg.x2-origin[0],seg.y2-origin[1],paint)
-                drawPocketWarning(canvas,route,s)
+                drawPocketWarning(canvas,route,s,origin,paint)
             }
         }
         canvas.restore()
     }
 
     // Orange hollow marker = geometrically possible pocket, not guaranteed.
-    private fun drawPocketWarning(canvas:Canvas,route:BankGeometry.Route?,s:Float){
+    private fun drawPocketWarning(canvas:Canvas,route:BankGeometry.Route?,s:Float,origin:IntArray,paint:Paint){
         if(route?.marginalPocket!=true)return
         val end=route.segments.lastOrNull()?:return
         paint.color=Color.rgb(255,155,35)
@@ -513,7 +561,7 @@ internal object CollisionGeometry {
     }
 
     private fun limited(line:AimLine,table:TableGeometry,balls:List<BallDot>,range:Float,preview:Boolean=false):Pair<Cut,Float>{
-        val c=cut(BankGeometry.trace(line,table,if(preview) 8 else 1,calibrated=preview),balls,2*table.radius)
+        val c=cut(BankGeometry.trace(line,table,if(preview) 8 else 1),balls,2*table.radius)
         var left=range.coerceAtLeast(0f)
         val parts=ArrayList<BankGeometry.Segment>()
         for((i,seg) in c.route.segments.withIndex()){
@@ -580,9 +628,19 @@ internal object CollisionGeometry {
             if(!remaining.remove(ball))break
             val normal=(current.ux*current.nx+current.uy*current.ny).coerceIn(0f,1f)
             left*=.94f*normal*normal
-            if(left<table.radius*.3f)break
-            val (next,rest)=limited(AimLine(ball.x,ball.y,current.nx,current.ny),table,remaining,left,preview)
-            if(next.route.segments.isEmpty())break
+            val launch=AimLine(ball.x,ball.y,current.nx,current.ny)
+            if(left<table.radius*.3f){
+                if(!preview || normal<.2f)break
+                // Only carry a weak transfer across a short free gap. A
+                // distant ball, cushion or pocket never gets extra range.
+                val nearby=cut(BankGeometry.trace(launch,table,0),remaining,2*table.radius)
+                val close=nearby.hit?:break
+                val gap=nearby.route.segments.sumOf { hypot(it.x2-it.x1,it.y2-it.y1).toDouble() }.toFloat()
+                if(gap>table.radius*1.5f || hypot(close.x-ball.x,close.y-ball.y)>3.5f*table.radius)break
+                left=gap+table.radius*.5f
+            }
+            val (next,rest)=limited(launch,table,remaining,left,preview)
+            if(next.route.segments.isEmpty() && next.hit==null)break
             chain.add(if(next.route.pocket)next.route.copy(marginalPocket=true)else next.route)
             left=rest
             current=next
